@@ -88,8 +88,9 @@ pub enum RiskClass {
     Cancel,
 }
 
-/// §5 closed outcomes; `Unknown` is emitted only when the CPI result cannot be
-/// authenticated (§7 / Task 10's full S-4 auth).
+/// §5 closed outcomes. S-4 (§7): an authenticated response with executed lots
+/// upgrades the receipt to `Filled`; `Unknown` remains only where no fill can
+/// be confirmed — a zero-fill IOC, or a response that fails authentication.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
     Filled,
@@ -118,8 +119,8 @@ pub struct OrderSettled {
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OrderOutcome {
     Filled,
-    /// S-4 stub honesty: the fill is not yet authenticated, so `order` returns
-    /// Unknown until Task 10's full return-data auth can confirm it.
+    /// S-4 honesty: the authenticated response showed no executed lots (a
+    /// zero-fill IOC) — a guessed `filled` is never returned (§7).
     Unknown,
     Refused {
         reason: RefusalReason,

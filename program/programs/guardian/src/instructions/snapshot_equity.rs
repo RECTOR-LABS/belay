@@ -2,10 +2,10 @@
 //!
 //! Any signer may call it — that is why every snapshot carries a §5 writer
 //! tag: `owner` for the policy owner (API path), `keeper` for any other
-//! caller; the `order` path writes `order_path` inline (D-2). The S-4 guard
-//! runs at the stub level: the equity value is accepted only when the CPI's
-//! return-data program id is the pinned Hawkeye id (full authentication is
-//! Task 10); otherwise `BadReturnData` aborts and the snapshot is not written.
+//! caller; the `order` path writes `order_path` inline (D-2). The S-4 guard:
+//! the equity value is accepted only when the view's return-data program id
+//! is the pinned Hawkeye id and the payload decodes (`decode_return`);
+//! otherwise `BadReturnData` aborts and the snapshot is not written.
 
 use crate::error::GuardianError;
 use crate::events::SnapshotWritten;
@@ -35,9 +35,10 @@ pub struct SnapshotEquity<'info> {
     #[account(mut)]
     pub trader_account: UncheckedAccount<'info>,
 
-    /// Hawkeye margin-view program (S-4 stub site; full auth Task 10).
+    /// Hawkeye margin-view program (S-4): the view return data must carry
+    /// this pinned id.
     ///
-    /// CHECK: the pinned Hawkeye id, per the S-4 stub contract.
+    /// CHECK: the pinned Hawkeye id; the view return data must carry it (S-4).
     #[account(constraint = hawkeye_program.key().as_ref() == HAWKEYE_PROGRAM_ID.as_ref() @ GuardianError::AccountMismatch)]
     pub hawkeye_program: UncheckedAccount<'info>,
 

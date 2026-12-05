@@ -668,8 +668,11 @@ test("lands_when_armed_and_loss_limit_reached — G-2: the CPI close lands (slot
   const settled = settledEvents(sig);
   strictEqual(settled.length, 1);
   strictEqual(settled[0].data.risk_class.ReduceOnly !== undefined, true);
-  // Task 5 honesty ruling: the fill receipt is `unknown` until Task 10's S-4
-  // auth — never a guessed `filled`.
+  // S-4 honesty (Task 10): the fill receipt stays `unknown` here — the
+  // Flight proxy's post-fill settlement leg consumes the inner response
+  // (vendor-measured), so the fill bound genuinely cannot be confirmed from
+  // return data; a PRESENT but unauthenticatable response would refuse
+  // `BadReturnData` instead. Never a guessed `filled` (§7).
   strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
   // The long position closes with a sell-side order.
   strictEqual(settled[0].data.side.Short !== undefined, true);
@@ -719,6 +722,9 @@ test("band_breach_refused_once — the band is the venue packet bound; ONE attem
   const settled = settledEvents(sig);
   strictEqual(settled.length, 1);
   strictEqual(settled[0].data.risk_class.ReduceOnly !== undefined, true);
+  // S-4 (Task 10): the response decodes and authenticates, and its executed
+  // lots are zero — the packet filled nothing, so the receipt stays honest
+  // `unknown`, never a guessed `filled` (§7).
   strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
 
   // ONE attempt: exactly one venue order packet was submitted in the whole

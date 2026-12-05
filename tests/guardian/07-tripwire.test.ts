@@ -418,7 +418,8 @@ test("reduce_only_passes_under_tripwire — reduce-only order settles in the red
   const settled = decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled");
   strictEqual(settled.length, 1);
   strictEqual(settled[0].data.risk_class.ReduceOnly !== undefined, true);
-  strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
+  // S-4 (Task 10): the trim filled — authenticated executed lots, `filled`.
+  strictEqual(settled[0].data.outcome.Filled !== undefined, true);
 });
 
 test("trip_requires_condition — fresh converged oracle: stranger trip aborts ConditionNotMet, no state change", async () => {
@@ -467,5 +468,6 @@ test("trip_never_kills — after trip, the owner's reduce-only order still passe
   const settled = decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled");
   strictEqual(settled.length, 1);
   strictEqual(settled[0].data.risk_class.ReduceOnly !== undefined, true);
-  strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
+  // S-4 (Task 10): the trim filled — authenticated executed lots, `filled`.
+  strictEqual(settled[0].data.outcome.Filled !== undefined, true);
 });

@@ -452,7 +452,9 @@ test("midday_order_passes_with_overnight_baseline — freshness is the overnight
   strictEqual(events.orderSettled, true);
   const settled = decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled");
   strictEqual(settled.length, 1);
-  strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
+  // S-4 (Task 10): the order filled; the authenticated response upgrades the
+  // receipt to `filled`.
+  strictEqual(settled[0].data.outcome.Filled !== undefined, true);
 });
 
 test("keeper_writer_tag_recorded — permissionless write tags keeper; the owner's write tags owner", async () => {

@@ -20,6 +20,9 @@ use phoenix_rise::ix::hawkeye::{
 use phoenix_rise::ix::market_order::{
     create_place_market_order_delegated_ix, MarketOrderDelegatedParams, MarketOrderParams,
 };
+use phoenix_rise::ix::return_data::{
+    decode_matching_engine_cpi_response, MatchingEngineCPIResponse,
+};
 use phoenix_rise::ix::types::{OrderFlags, Side as RiseSide};
 
 /// solana-pubkey 4.4 type behind the phoenix-rise-ix builders.
@@ -50,6 +53,10 @@ pub(crate) mod check_index {
     pub const DAILY_LOSS: u8 = 6;
     pub const CAPS: u8 = 7;
     pub const BAND: u8 = 8;
+    /// §7's post-CPI return-data authentication (S-4): the first step past the
+    /// §3.9 table. No table row fires on a forged response, so the refusal
+    /// names the auth step itself, keeping the owner's view exact (S-8).
+    pub const RETURN_DATA_AUTH: u8 = 9;
 }
 
 #[derive(Accounts)]
@@ -100,10 +107,10 @@ pub struct Order<'info> {
     #[account(constraint = global_configuration.key().as_ref() == global_configuration_bytes() @ GuardianError::AccountMismatch)]
     pub global_configuration: UncheckedAccount<'info>,
 
-    /// Hawkeye margin-view program (S-4). The pinned mainnet id is accepted at
-    /// this stub site; full return-data authentication is Task 10.
+    /// Hawkeye margin-view program (S-4): the view CPIs' return data
+    /// authenticates against this pinned id in `decode_return`.
     ///
-    /// CHECK: the pinned Hawkeye id, per the S-4 stub contract.
+    /// CHECK: the pinned Hawkeye id; the view return data must carry it (S-4).
     #[account(constraint = hawkeye_program.key().as_ref() == HAWKEYE_PROGRAM_ID.as_ref() @ GuardianError::AccountMismatch)]
     pub hawkeye_program: UncheckedAccount<'info>,
 
@@ -463,16 +470,30 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
         &[authority_seeds],
     )?;
 
-    // S-4 stub (Task 10 hook): the pinned Phoenix id is accepted at this stub
-    // site; the full decode + return-data authentication lands in Task 10.
-    // Until then the receipt is honest `unknown` — a zero-fill IOC would also
-    // land here, so a guessed `filled` is never emitted (§7).
-    let (return_pid, _) = anchor_lang::solana_program::program::get_return_data()
-        .ok_or_else(|| error!(GuardianError::AccountMismatch))?;
-    if return_pid.as_ref() != PHOENIX_PROGRAM_ID.as_ref() {
-        return err!(GuardianError::AccountMismatch);
-    }
-
+    // S-4 return-data authentication (§7): decode the matching-engine response
+    // and verify its program id against the pinned matching engine. Any
+    // failure is the §6 domain refusal `BadReturnData`: the order is treated
+    // as NOT PLACED — a successful transaction carrying `Refusal` with the §7
+    // auth step as its check_index (the first step past the §3.9 table) and
+    // NO `OrderSettled`; every post-order read stays on the accounts (the
+    // trader account, the Hawkeye views), never on unverified return data.
+    let response = match match_engine_response() {
+        Ok(response) => response,
+        Err(GuardianError::BadReturnData) => {
+            return refuse(
+                RefusalReason::BadReturnData,
+                check_index::RETURN_DATA_AUTH,
+                RefusalDetails::default(),
+            );
+        }
+        Err(e) => return Err(anchor_lang::error::Error::from(e)),
+    };
+    // Receipt upgrade (the Task 5→10 handoff): the authenticated response's
+    // executed lots ARE the fill evidence, so `filled` is no longer a guess
+    // (§5). A zero-fill IOC lands `unknown`: the auth data shows no fill and
+    // the closed §5 outcome set has no `unfilled` variant — never a guessed
+    // `filled` either way.
+    let filled = response_fill_evidence(&response) > 0;
     emit!(OrderSettled {
         policy_pda: ctx.accounts.policy.key(),
         agent_key: signer,
@@ -486,12 +507,20 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
             OrderRiskClass::RiskIncreasing => RiskClass::RiskIncreasing,
             OrderRiskClass::ReduceOnly => RiskClass::ReduceOnly,
         },
-        outcome: Outcome::Unknown,
+        outcome: if filled {
+            Outcome::Filled
+        } else {
+            Outcome::Unknown
+        },
         refusal_reason: None,
         slot,
         landed_slot: Some(slot),
     });
-    Ok(OrderOutcome::Unknown)
+    Ok(if filled {
+        OrderOutcome::Filled
+    } else {
+        OrderOutcome::Unknown
+    })
 }
 
 // --- policy loading ----------------------------------------------------------
@@ -552,9 +581,10 @@ pub(crate) fn tail_accounts<'a>(remaining: Vec<AccountInfo<'a>>) -> Result<Tails
 
 // --- Hawkeye views (§3.14, §3.9 check 8) --------------------------------------
 
-/// CPIs Hawkeye `ViewMargin` and decodes the return. S-4 stub: the pinned
-/// Hawkeye id is verified at the decode site; full authentication is Task 10.
-/// No anchor CpiContext across the pubkey major boundary — the instruction
+/// CPIs Hawkeye `ViewMargin` and decodes the return. S-4: the return-data
+/// program id must be the pinned Hawkeye id and the payload must decode
+/// (`decode_return` — the view leg of the §7 authentication). No anchor
+/// CpiContext across the pubkey major boundary — the instruction
 /// moves field-by-field like the DelegateTrader bridge in `trader.rs`. Shared
 /// with `snapshot_equity` (§3.14), which reads equity the same way.
 pub(crate) fn hawkeye_view_margin<'a>(
@@ -630,7 +660,7 @@ pub(crate) fn hawkeye_view_bbo<'a>(
 }
 
 /// Reads the LAST CPI's return data and decodes it as the expected Hawkeye
-/// view (S-4 stub: program id must be the pinned Hawkeye id).
+/// view (S-4: program id must be the pinned Hawkeye id).
 fn decode_return<T>(
     pick: impl Fn(
         phoenix_rise::ix::hawkeye::HawkeyeReturnData,
@@ -649,6 +679,65 @@ fn decode_return<T>(
     }
 }
 
+// --- S-4 return-data authentication (§7, Task 10) ------------------------------
+
+/// Authenticates a CPI response as the matching engine's (S-4, §7): the
+/// return-data program id must equal the id pinned for the ORDER CPI —
+/// Phoenix eternal, whose delegated-order entrypoint authors the response
+/// (the Hawkeye view CPIs pin the Hawkeye id the same way in `decode_return`;
+/// the task-10 ruling of record: vendor-measured post-CPI return data is
+/// Phoenix-authored) — and the payload must decode as a
+/// `MatchingEngineCPIResponse`. Decode failure OR a foreign program id is
+/// `BadReturnData`; fail-closed either way. Pure — both CPI sites (`order`
+/// §3.9, `trip_close` §3.13) share the exact rule.
+pub(crate) fn authenticate_return_data(
+    return_pid: &Pubkey,
+    data: &[u8],
+) -> std::result::Result<MatchingEngineCPIResponse, GuardianError> {
+    if return_pid.as_ref() != PHOENIX_PROGRAM_ID.as_ref() {
+        return Err(GuardianError::BadReturnData);
+    }
+    decode_matching_engine_cpi_response(data).map_err(|_| GuardianError::BadReturnData)
+}
+
+/// Reads the LAST CPI's return data and authenticates it (S-4, §7). Absent
+/// return data is `BadReturnData` — fail-closed: nothing to authenticate,
+/// nothing to trust. The direct order CPI's own flow always leaves the
+/// response (vendor-measured), so absence is anomalous on this path.
+pub(crate) fn match_engine_response(
+) -> std::result::Result<MatchingEngineCPIResponse, GuardianError> {
+    match anchor_lang::solana_program::program::get_return_data() {
+        Some((return_pid, data)) => authenticate_return_data(&return_pid, &data),
+        None => Err(GuardianError::BadReturnData),
+    }
+}
+
+/// The proxy-path variant (§3.13): `Ok(None)` when the CPI left no return
+/// data at all. The Flight builder proxy's post-fill settlement leg consumes
+/// the inner response mid-flow (vendor-measured on the real binaries: the
+/// fill path's last venue leg answers empty), which is an unconfirmable
+/// bound — §7's honest `unknown` — not a forgery; a refusal there would mark
+/// a LANDED close "not placed". A PRESENT response is fully authenticated:
+/// `Err(BadReturnData)` on a foreign program id or undecodable bytes.
+pub(crate) fn match_engine_response_lenient(
+) -> std::result::Result<Option<MatchingEngineCPIResponse>, GuardianError> {
+    match anchor_lang::solana_program::program::get_return_data() {
+        Some((return_pid, data)) => authenticate_return_data(&return_pid, &data).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The authenticated response's executed-lot evidence: any base or quote lot
+/// that moved in the fill. IOC delegated orders never rest (A1 — the vendor
+/// flags hardcode IOC), so `*_posted` is always zero and carries no evidence.
+pub(crate) fn response_fill_evidence(response: &MatchingEngineCPIResponse) -> u64 {
+    response
+        .num_base_lots_in
+        .saturating_add(response.num_base_lots_out)
+        .saturating_add(response.num_quote_lots_in)
+        .saturating_add(response.num_quote_lots_out)
+}
+
 /// Quote-lot → cent conversion (contract §4 units): one quote lot is
 /// $0.000001 (QUOTE_LOT_DECIMALS 6, phoenix-rise-math), so cents = lots/10_000.
 /// A negative effective collateral reads as zero and fails closed downstream
@@ -661,7 +750,7 @@ pub(crate) fn margin_cents(margin: &ViewMarginReturn) -> u64 {
 }
 
 /// CPIs Hawkeye `ViewMarginForAsset` for this market's open position (the
-/// current exposure leg of the POST-fill leverage check). Same S-4 stub.
+/// current exposure leg of the POST-fill leverage check). Same S-4 auth.
 pub(crate) fn hawkeye_view_margin_for_asset<'a>(
     phoenix_program: AccountInfo<'a>,
     global_config: AccountInfo<'a>,

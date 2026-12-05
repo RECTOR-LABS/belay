@@ -320,9 +320,9 @@ test("leverage_cap_refused_post_fill — pre-fill passes at 0.2x, post-fill 1.1x
   const first = await orderTx(fixture, fixture.owner, { ...BUY_RISK_INCREASING, notional_usd_cents: 200_000 });
   const settled = decodedEvents(idl, logsOf(first)).filter((e) => e.name === "OrderSettled");
   strictEqual(settled.length, 1);
-  // §7 honesty: until Task 10's S-4 auth, the receipt is `unknown`, never a
-  // guessed `filled`.
-  strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
+  // S-4 (Task 10): the fill landed and the authenticated response evidences
+  // executed lots — the receipt is `filled`, never a guess (§5, §7).
+  strictEqual(settled[0].data.outcome.Filled !== undefined, true);
   strictEqual(settled[0].data.side.Long !== undefined, true);
   strictEqual(settled[0].data.risk_class.RiskIncreasing !== undefined, true);
   strictEqual(settled[0].data.market.toBase58(), SOL_PERP_MARKET);
@@ -438,7 +438,7 @@ test("agent_reduce_only_under_killed_refused — §5.5: kill spares only the own
   expectRefusal(sig, "UnauthorizedAgent");
 });
 
-test("owner_reduce_only_under_killed_passes — reduces the position to Unknown receipt", async () => {
+test("owner_reduce_only_under_killed_passes — reduces the position to a Filled receipt", async () => {
   const fixture = await armedAndFunded({ max_leverage: 1 });
   await orderTx(fixture, fixture.owner, { ...BUY_RISK_INCREASING, notional_usd_cents: 200_000 });
   await killPolicy(fixture);
@@ -446,7 +446,8 @@ test("owner_reduce_only_under_killed_passes — reduces the position to Unknown 
   const sig = await orderTx(fixture, fixture.owner, { ...REDUCE_ONLY_SELL, notional_usd_cents: 100_000 });
   const events = decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled");
   strictEqual(events.length, 1);
-  strictEqual(events[0].data.outcome.Unknown !== undefined, true);
+  // S-4 (Task 10): the trim filled (authenticated executed lots) — `filled`.
+  strictEqual(events[0].data.outcome.Filled !== undefined, true);
   strictEqual(events[0].data.risk_class.ReduceOnly !== undefined, true);
 });
 
@@ -457,11 +458,12 @@ test("reduce_only_at_cap_fill_path — de-risking trims pass the leverage cap", 
 
   // A reduce-only trim of the SAME size: post-fill = position − order = 0.
   // Under the old arithmetic (position + order = 1.8x) this refused with
-  // LeverageCapExceeded; the fix lets the trim through and lands `unknown`.
+  // LeverageCapExceeded; the fix lets the trim through, and the authenticated
+  // response evidences the executed lots — `filled` (S-4, Task 10).
   const sig = await orderTx(fixture, fixture.owner, { ...REDUCE_ONLY_SELL, notional_usd_cents: 900_000 });
   const events = decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled");
   strictEqual(events.length, 1);
-  strictEqual(events[0].data.outcome.Unknown !== undefined, true);
+  strictEqual(events[0].data.outcome.Filled !== undefined, true);
   strictEqual(events[0].data.risk_class.ReduceOnly !== undefined, true);
 });
 

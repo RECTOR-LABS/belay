@@ -22,8 +22,11 @@
 //! registered builder authority passed in the account set) accrues the Flight
 //! builder fee in the fill transaction, collected through the
 //! collateral-transfer tail a position-authority-signed order requires. The
-//! receipt is honest `unknown` until Task 10's S-4 auth (never a guessed
-//! `filled`); `landed_slot` records where the order landed.
+//! receipt is S-4-authenticated (§7): a present, authenticatable response
+//! upgrades it to `filled` on executed lots; a zero-fill close and a response
+//! the proxy consumed mid-flow stay honest `unknown` — never a guessed
+//! `filled`; a present but forged response refuses `BadReturnData`.
+//! `landed_slot` records where the order landed.
 
 use crate::checks;
 use crate::error::GuardianError;
@@ -33,7 +36,8 @@ use crate::events::{
 use crate::instructions::order::{
     authority_bump, check_index, hawkeye_view_bbo, hawkeye_view_margin,
     hawkeye_view_margin_for_asset, load_authority, load_policy, margin_cents, mark_price_ticks,
-    mark_reference, orderbook_asset_id, position_notional_cents,
+    mark_reference, match_engine_response_lenient, orderbook_asset_id, position_notional_cents,
+    response_fill_evidence,
 };
 use crate::instructions::reduce_only_close::reduce_only_market_order_ix;
 use crate::instructions::trader::{
@@ -42,7 +46,7 @@ use crate::instructions::trader::{
 };
 use anchor_lang::prelude::*;
 
-use phoenix_rise::ix::constants::{get_trader_address, PHOENIX_PROGRAM_ID};
+use phoenix_rise::ix::constants::get_trader_address;
 use phoenix_rise::ix::flight::{
     create_proxy_instruction_ix, get_flight_authorized_collateral_transfer_permission_address,
     get_flight_builder_state_address, get_flight_collateral_transfer_authority_address,
@@ -133,10 +137,10 @@ pub struct TripClose<'info> {
     #[account(constraint = global_configuration.key().as_ref() == global_configuration_bytes() @ GuardianError::AccountMismatch)]
     pub global_configuration: UncheckedAccount<'info>,
 
-    /// Hawkeye margin-view program (S-4). The pinned mainnet id is accepted at
-    /// this stub site; full return-data authentication is Task 10.
+    /// Hawkeye margin-view program (S-4): the view CPIs' return data
+    /// authenticates against this pinned id in `decode_return`.
     ///
-    /// CHECK: the pinned Hawkeye id, per the S-4 stub contract.
+    /// CHECK: the pinned Hawkeye id; the view return data must carry it (S-4).
     #[account(constraint = hawkeye_program.key().as_ref() == HAWKEYE_PROGRAM_ID.as_ref() @ GuardianError::AccountMismatch)]
     pub hawkeye_program: UncheckedAccount<'info>,
 }
@@ -416,23 +420,38 @@ fn land_flight_close<'a>(
         &[authority_seeds],
     )?;
 
-    // S-4 stub (Task 10 hook): the pinned Phoenix or Flight id is accepted at
-    // this stub site (the proxy forwards the inner order, so either program
-    // may hold the last return data); the full decode + return-data
-    // authentication lands in Task 10. Until then the receipt is honest
-    // `unknown` — a zero-fill clamp would land here too, so a guessed
-    // `filled` is never emitted (§7).
-    if let Some((return_pid, _)) = anchor_lang::solana_program::program::get_return_data() {
-        let phoenix_or_flight = return_pid.as_ref() == PHOENIX_PROGRAM_ID.as_ref()
-            || return_pid.as_ref() == FLIGHT_PROGRAM_ID.as_ref();
-        if !phoenix_or_flight {
-            return err!(GuardianError::AccountMismatch);
+    // S-4 return-data authentication (§7): the proxy forwards the inner
+    // order, and the matching-engine response rides back as the last return
+    // data. A PRESENT but unauthenticatable response — a foreign program id
+    // or undecodable bytes — is the §6 domain refusal `BadReturnData`: the
+    // close is treated as NOT PLACED (successful transaction, `Refusal` with
+    // the §7 auth step as its check_index, NO `OrderSettled`). ABSENT return
+    // data is the venue's own flow on a filled proxy close (the post-fill
+    // settlement leg answers empty — vendor-measured), not a forgery: the
+    // fill bound genuinely cannot be confirmed there, so the receipt stays
+    // honest `unknown` (§7) rather than a refusal that would mark a LANDED
+    // close "not placed".
+    let response = match match_engine_response_lenient() {
+        Ok(response) => response,
+        Err(GuardianError::BadReturnData) => {
+            return refuse(
+                RefusalReason::BadReturnData,
+                check_index::RETURN_DATA_AUTH,
+                RefusalDetails::default(),
+            );
         }
-    }
+        Err(e) => return Err(anchor_lang::error::Error::from(e)),
+    };
 
-    // No state write: the gates read, the close lands, the receipt records
-    // where. No §3.13 state transition exists — `trip_state` is never this
-    // instruction's business and `updated_slot` stays untouched.
+    // Receipt (the Task 5→10 handoff, honest at every branch): the
+    // authenticated response's executed lots upgrade a decoded close to
+    // `filled`; a zero-fill close (venue clamp or band-bound packet) and a
+    // response the proxy consumed mid-flow both stay `unknown` — never a
+    // guessed `filled` (§7). No state write: the gates read, the close lands,
+    // the receipt records where. No §3.13 state transition exists —
+    // `trip_state` is never this instruction's business and `updated_slot`
+    // stays untouched.
+    let filled = response.is_some_and(|r| response_fill_evidence(&r) > 0);
     emit!(OrderSettled {
         policy_pda: ctx.accounts.policy.key(),
         agent_key: *caller,
@@ -443,12 +462,20 @@ fn land_flight_close<'a>(
         },
         notional_usd_cents: position_cents,
         risk_class: RiskClass::ReduceOnly,
-        outcome: Outcome::Unknown,
+        outcome: if filled {
+            Outcome::Filled
+        } else {
+            Outcome::Unknown
+        },
         refusal_reason: None,
         slot,
         landed_slot: Some(slot),
     });
-    Ok(OrderOutcome::Unknown)
+    Ok(if filled {
+        OrderOutcome::Filled
+    } else {
+        OrderOutcome::Unknown
+    })
 }
 
 /// The Flight builder legs (§3.9's builder-fee account set): the index tails
