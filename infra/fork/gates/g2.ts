@@ -28,6 +28,10 @@ await runGate("G-2", async () => {
   // key and record the configured-feed field for evidence.
   const binding = await assertOracleBinding();
 
+  const caller = process.env.GATE_CALLER_KEYPAIR
+    ? Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(process.env.GATE_CALLER_KEYPAIR, "utf8"))))
+    : await freshWallet(0.5);
+
   // Flight CPI staging (idempotent): global:init + register_builder are
   // fork-created and a fresh ledger has neither — see ensureFlightStaged.
   await ensureFlightStaged(caller);
@@ -36,10 +40,6 @@ await runGate("G-2", async () => {
   assert(ownerEnv, "GATE_OWNER unset — the timed session must stage the pre-armed policy and pass the owner wallet");
   const owner = pk(ownerEnv);
   await assertStagedPolicy(owner);
-
-  const caller = process.env.GATE_CALLER_KEYPAIR
-    ? Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(process.env.GATE_CALLER_KEYPAIR, "utf8"))))
-    : await freshWallet(0.5);
 
   const rec = await sendAndConfirm([tripCloseIx(caller.publicKey, owner)], [caller], "trip_close");
   const settled = guardianEvents(rec.logs).filter((e) => e.name === "OrderSettled");

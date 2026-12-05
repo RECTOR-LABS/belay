@@ -16,7 +16,6 @@ import { TransactionInstruction } from "@solana/web3.js";
 import {
   ATB,
   BUILDER_AUTHORITY,
-  conn,
   freshWallet,
   GTI,
   HAWKEYE,
