@@ -1,4 +1,5 @@
 use crate::error::GuardianError;
+use anchor_lang::AccountDeserialize;
 use anchor_lang::prelude::*;
 
 pub const MAX_MARKETS: usize = 8;
@@ -161,6 +162,23 @@ impl Policy {
             markets_allowlist: self.markets().to_vec(),
         }
     }
+}
+
+/// Loads and Owner-guards the policy PDA for a §3.2–§3.7 transition: the S-6
+/// owner guard runs FIRST (§3.2–§3.7 access control), then the PDA derivation
+/// verifies the account is the genuine `["policy", owner_wallet]` record (§4).
+/// Returns the decoded policy; the caller mutates and serializes it back.
+pub fn guard_owner_policy(owner_key: Pubkey, policy_info: &UncheckedAccount) -> Result<Policy> {
+    require!(
+        policy_info.owner == &crate::ID,
+        GuardianError::AccountMismatch
+    );
+    let policy = Policy::try_deserialize(&mut &policy_info.try_borrow_data()?[..])?;
+    require!(policy.owner_wallet == owner_key, GuardianError::OwnerOnly);
+    let (derived, _) =
+        Pubkey::find_program_address(&[b"policy", policy.owner_wallet.as_ref()], &crate::ID);
+    require!(derived == policy_info.key(), GuardianError::AccountMismatch);
+    Ok(policy)
 }
 
 /// Rope validation per §3.2 (fired by `create_policy_and_delegate` §3.1).

@@ -10,9 +10,18 @@ pub mod state;
 // #[program]'s generated `accounts` mod re-exports the client-account modules
 // via `crate::` paths; keep them (crate-visibly) at the root. The Context
 // structs reach the program module through `use super::*`.
+use instructions::add_agent::__client_accounts_add_agent;
 use instructions::create_policy_and_delegate::__client_accounts_create_policy_and_delegate;
+use instructions::kill::__client_accounts_kill;
+use instructions::rearm::__client_accounts_rearm;
+use instructions::revoke_agent::__client_accounts_revoke_agent;
 use instructions::revoke_delegation::__client_accounts_revoke_delegation;
-use instructions::{CreatePolicyAndDelegate, RevokeDelegation};
+use instructions::set_auto_close::__client_accounts_set_auto_close;
+use instructions::set_limits::__client_accounts_set_limits;
+use instructions::{
+    AddAgent, CreatePolicyAndDelegate, Kill, Rearm, RevokeAgent, RevokeDelegation, SetAutoClose,
+    SetLimits,
+};
 use state::RopeArgs;
 
 #[program]
@@ -30,5 +39,35 @@ pub mod guardian {
     /// G-4: one-transaction unset of the delegation, back to the wallet (§3.8).
     pub fn revoke_delegation(ctx: Context<RevokeDelegation>) -> Result<()> {
         instructions::revoke_delegation::revoke_delegation(ctx)
+    }
+
+    /// Owner-only rope overwrite; never lifts `trip_state` (§3.2).
+    pub fn set_limits(ctx: Context<SetLimits>, rope: RopeArgs) -> Result<()> {
+        instructions::set_limits::set_limits(ctx, rope)
+    }
+
+    /// Owner-only agent allowlist append (§3.3).
+    pub fn add_agent(ctx: Context<AddAgent>, agent_key: Pubkey) -> Result<()> {
+        instructions::add_agent::add_agent(ctx, agent_key)
+    }
+
+    /// Owner-only agent removal (§3.4).
+    pub fn revoke_agent(ctx: Context<RevokeAgent>, agent_key: Pubkey) -> Result<()> {
+        instructions::revoke_agent::revoke_agent(ctx, agent_key)
+    }
+
+    /// Owner-only auto-close toggle gating `trip_close` (§3.5).
+    pub fn set_auto_close(ctx: Context<SetAutoClose>, enabled: bool) -> Result<()> {
+        instructions::set_auto_close::set_auto_close(ctx, enabled)
+    }
+
+    /// Owner-only rearm, `killed|reduce_only → armed` (§3.6).
+    pub fn rearm(ctx: Context<Rearm>) -> Result<()> {
+        instructions::rearm::rearm(ctx)
+    }
+
+    /// Owner-only kill — the S-2 amendment: never permissionless (§3.7).
+    pub fn kill(ctx: Context<Kill>) -> Result<()> {
+        instructions::kill::kill(ctx)
     }
 }

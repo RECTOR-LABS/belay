@@ -26,4 +26,10 @@ pub enum GuardianError {
     /// [Addition] An S-5 constraint failure raised before handler code (pinned
     /// Phoenix program id) or by a mis-shaped trader account payload.
     AccountMismatch,
+    /// SPEC-BE §6: S-1 failure — signer neither Owner nor allowlisted; here:
+    /// `revoke_agent` with a key that was never allowed (§3.4 caller error).
+    UnauthorizedAgent,
+    /// SPEC-BE §6: permissionless gate false or impossible transition; here:
+    /// `rearm` while already armed and `kill` while already killed (§3.6/§3.7).
+    ConditionNotMet,
 }

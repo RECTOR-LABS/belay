@@ -34,6 +34,40 @@ pub enum PolicyAction {
     RevokeDelegation,
 }
 
+/// §5 closed trip kinds, in §5 order.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TripKind {
+    ReduceOnly,
+    Killed,
+}
+
+/// §5 closed `by` set for the trip condition snapshot.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TripBy {
+    ByOwner,
+    ByCondition,
+}
+
+/// §5 trip event: the owner `kill` (kind `killed`, by-owner snapshot, §3.7)
+/// and the permissionless condition-gated `trip` (kind `reduce_only`, §3.12,
+/// Task 7).
+#[event]
+pub struct Tripped {
+    pub kind: TripKind,
+    pub condition_snapshot: ConditionSnapshot,
+}
+
+/// §5 `condition_snapshot` payload; the oracle fields stay zero on the
+/// owner-path kill, which reads no oracle.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
+pub struct ConditionSnapshot {
+    pub oracle_slot: u64,
+    pub oracle_age_slots: u64,
+    pub divergence_bp: u32,
+    pub by: TripBy,
+    pub slot: u64,
+}
+
 /// Previous and new values always (S-6); `previous` is null on create.
 #[event]
 pub struct PolicyTransition {
