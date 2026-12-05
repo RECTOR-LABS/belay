@@ -231,3 +231,70 @@ test("upstash_xadd_targets_flat_command_body", async () => {
   assert.deepEqual(cmd.slice(0, 6), ["XADD", "events:p1", "MAXLEN", "~", "1000", "*"]);
   assert.deepEqual(cmd.slice(6), ["event_id", "e1", "kind", "Refusal"]);
 });
+
+test("co_tx_events_keep_distinct_ledger_ids", async () => {
+  // C1: one tx emitting MULTIPLE program events (order(): SnapshotWritten
+  // + OrderSettled; kill(): PolicyTransition + Tripped) must land TWO
+  // ledger rows + TWO stream entries — never a mislabeled duplicate.
+  const { db, stream, ingest } = await setup();
+  const SIG = "F0rkOrderSig111111111111111111111111111111111111111";
+  const u = (event: string, slot: number) =>
+    guardianUpdate({ event, signature: SIG, slot }, { slot });
+
+  const a = await ingest.process(u("SnapshotWritten", 310000200), POLICY);
+  const b = await ingest.process(u("OrderSettled", 310000200), POLICY);
+  assert.equal(a.outcome, "written");
+  assert.equal(b.outcome, "written", "second co-tx event must NOT be a duplicate");
+  assert.notEqual(a.eventId, b.eventId);
+  assert.equal((await db.select({ n: count() }).from(events))[0].n, 2);
+  assert.equal(stream.entries(`events:${POLICY}`).length, 2);
+
+  // kill() pair on one signature: PolicyTransition + Tripped.
+  const c = await ingest.process(u("PolicyTransition", 310000201), POLICY);
+  const d = await ingest.process(u("Tripped", 310000201), POLICY);
+  assert.equal(c.outcome, "written");
+  assert.equal(d.outcome, "written");
+  assert.notEqual(c.eventId, d.eventId);
+  assert.equal((await db.select({ n: count() }).from(events))[0].n, 4);
+  assert.equal(stream.entries(`events:${POLICY}`).length, 4);
+});
+
+test("redelivery_completes_the_refusal_write", async () => {
+  // I1: duplicate ledger insert must still complete the remaining stages —
+  // a delivery that lost the refusal write after the ledger commit (crash
+  // between stages) is redelivered and the idempotent refusal write no-ops
+  // in. Simulated by pre-inserting ONLY the ledger row, then processing.
+  const { db, ingest } = await setup();
+  const ledger = createLedger(db);
+  await ledger.insert({
+    eventId: `${REFUSAL_SIG}:2:Refusal`, // ixIndex = LedgerKind ordinal
+    signature: REFUSAL_SIG,
+    ixIndex: 2,
+    policyPda: POLICY,
+    slot: 310000100,
+    kind: "Refusal",
+    payload: { reason: "StaleBaseline" },
+    digestSha256: "bb".repeat(32),
+    network: FORK,
+  });
+
+  const result = await ingest.process(guardianUpdate(decodedRefusal()), POLICY);
+  assert.equal(result.outcome, "duplicate");
+  const rows = await db.select().from(refusals).where(eq(refusals.policyPda, POLICY));
+  assert.equal(rows.length, 1, "redelivery completes the refusal row");
+  assert.equal(rows[0].id, `refusal:${REFUSAL_SIG}:2:Refusal`);
+});
+
+test("setIfGreater_advances_conditionally_and_inserts_absent", async () => {
+  // I2: SQL-conditional advance — one UPDATE … WHERE last_slot < :slot, so
+  // interleaved concurrent consumers cannot regress the cursor (A-2); the
+  // absent row inserts.
+  const { db } = await setup();
+  const cursorsRepo = createCursors(db);
+  assert.equal(await cursorsRepo.setIfGreater("s", "e", 300, 1), true, "absent row inserts");
+  assert.equal((await cursorsRepo.get("s", "e"))?.lastSlot, 300);
+  assert.equal(await cursorsRepo.setIfGreater("s", "e", 200, 1), false, "older advance no-ops");
+  assert.equal((await cursorsRepo.get("s", "e"))?.lastSlot, 300);
+  assert.equal(await cursorsRepo.setIfGreater("s", "e", 400, 1), true, "newer advance lands");
+  assert.equal((await cursorsRepo.get("s", "e"))?.lastSlot, 400);
+});

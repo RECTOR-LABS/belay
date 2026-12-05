@@ -5,7 +5,7 @@
 // pagination so pages stay stable under concurrent inserts. Networks never
 // mix (§9 fork-RPC targeting): every read filters on `network`; the backend
 // plane targets the labelled fork, so "mainnet-fork" is the default.
-import { and, asc, eq, gt, gte, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
@@ -151,6 +151,20 @@ export function createLedger(db: Db) {
 export interface CursorRepo {
   get(stream: string, entity: string): Promise<{ lastSlot: number; lastSeq: number } | null>;
   set(stream: string, entity: string, lastSlot: number, lastSeq: number, network?: string): Promise<void>;
+  /**
+   * A-2 compare-and-set: advance the cursor ONLY from a strictly smaller
+   * slot, in ONE conditional UPDATE (no read-then-set window — §9 queue
+   * consumers run concurrently; leader election covers scheduled jobs
+   * only). Inserts the row when absent; no-ops on the insert race (the
+   * winner keeps the max).
+   */
+  setIfGreater(
+    stream: string,
+    entity: string,
+    lastSlot: number,
+    lastSeq: number,
+    network?: string,
+  ): Promise<boolean>;
 }
 
 export function createCursors(db: Db): CursorRepo {
@@ -187,6 +201,37 @@ export function createCursors(db: Db): CursorRepo {
           set: { lastSlot, lastSeq, updatedAt: sql`now()` },
         });
     },
+
+    async setIfGreater(
+      stream: string,
+      entity: string,
+      lastSlot: number,
+      lastSeq: number,
+      network: string = DEFAULT_NETWORK,
+    ) {
+      const updated = await db
+        .update(cursorsTable)
+        .set({ lastSlot, lastSeq, updatedAt: sql`now()` })
+        .where(
+          and(
+            eq(cursorsTable.stream, stream),
+            eq(cursorsTable.entity, entity),
+            // Guard clause IS the compare-and-set: an interleaved older
+            // advance updates nothing (A-2).
+            lt(cursorsTable.lastSlot, lastSlot),
+          ),
+        )
+        .returning();
+      if (updated.length > 0) return true;
+      // Absent row: insert; on the insert race (a concurrent advance won),
+      // the winner keeps the max and this call reports "not advanced".
+      const insertedRow = await db
+        .insert(cursorsTable)
+        .values({ stream, entity, lastSlot, lastSeq, network })
+        .onConflictDoNothing()
+        .returning();
+      return insertedRow.length > 0;
+    },
   };
 }
 
@@ -212,6 +257,13 @@ export const ledger = {
 
 export const cursors = {
   get: (stream: string, entity: string) => createCursors(getDb()).get(stream, entity),
+  setIfGreater: (
+    stream: string,
+    entity: string,
+    lastSlot: number,
+    lastSeq: number,
+    network?: string,
+  ) => createCursors(getDb()).setIfGreater(stream, entity, lastSlot, lastSeq, network),
   set: (
     stream: string,
     entity: string,

@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { createCursors, type CursorRepo, type LedgerEventInput } from "../../db/repos/ledger.ts";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { LedgerKind } from "../../shared/schemas/enums.ts";
 import type { VenueUpdate } from "../venue/types.ts";
 import { guardianLedgerKind, ingestRefusal, refusalFromGuardianPayload } from "./refusal-ingest.ts";
 
@@ -129,16 +130,13 @@ export function createIngest(deps: IngestDeps) {
   }
 
   /**
-   * A-2 compare-and-set: the cursor only ever advances (monotonic by
-   * slot). Single writer per (stream, entity) per §9 leader election, so
-   * read-then-set is sufficient; the guard makes out-of-order or replayed
-   * writes harmless rather than correct-by-luck.
+   * A-2: monotonic via the repo's SQL-conditional setIfGreater — one
+   * UPDATE … WHERE last_slot < :slot, so interleaved concurrent queue
+   * consumers can never regress the cursor (leader election covers
+   * scheduled jobs, not this path).
    */
   async function advanceCursor(stream: string, entity: string, slot: number, seq: number) {
-    const current = await cursors.get(stream, entity);
-    if (current !== null && slot <= current.lastSlot) return false;
-    await cursors.set(stream, entity, slot, seq);
-    return true;
+    return cursors.setIfGreater(stream, entity, slot, seq);
   }
 
   /**
@@ -155,11 +153,23 @@ export function createIngest(deps: IngestDeps) {
     const signature = String(payload.signature ?? "");
     if (!signature) return { outcome: "skipped" };
 
-    // Layer-1 identity: event_id = (signature, instruction index). Log
-    // decode is tx-level (the ix is not recoverable from logs), so the
-    // Guardian event set of one tx is one ledger row at ix 0.
-    const ixIndex = 0;
-    const eventId = `${signature}:${ixIndex}`;
+    // Layer-1 identity: event_id = (signature, instruction index). §4
+    // DEVIATION (comment on record): log decode is tx-level — the ix is
+    // not recoverable from `Program data:` logs, and the committed program
+    // emits MULTIPLE events per tx (order: SnapshotWritten + OrderSettled;
+    // kill: PolicyTransition + Tripped), so ixIndex=0 alone would collapse
+    // co-tx events into one event_id and silently drop the second insert.
+    // Until ix-level attribution exists (webhook tx meta — RECTOR
+    // sign-off item), ixIndex carries the LedgerKind ordinal (append-only
+    // per A11, so deterministic across deploys) AND the id appends the
+    // kind: `${signature}:${ixIndex}:${kind}`. The kind ordinal keeps the
+    // DB-enforced (network, signature, ix_index) UNIQUE from collapsing
+    // co-tx pairs (order: SnapshotWritten + OrderSettled; kill:
+    // PolicyTransition + Tripped); the kind in the id keeps the id
+    // self-describing. All co-tx pairs in the committed program are
+    // distinct kinds, so the pair stays unambiguous.
+    const ixIndex = (LedgerKind.options as readonly string[]).indexOf(kind);
+    const eventId = `${signature}:${ixIndex}:${kind}`;
 
     // §7.3 slot monotonicity guard (A-4): an older-slot write is dropped
     // before ANY state is touched — ledger, refusal row and stream all stay
@@ -192,14 +202,25 @@ export function createIngest(deps: IngestDeps) {
       network,
     };
     const inserted = await deps.ledger.insert(ledgerInput);
-    if (!inserted) {
-      return { outcome: "duplicate", eventId };
-    }
 
     // First-class refusal row (FR-14): id derived from the paired ledger
     // event_id — deterministic dedupe key for at-least-once delivery.
+    // §9 Delivery semantics: an un-acked delivery is REDELIVERED and must
+    // COMPLETE its remaining stages — a duplicate ledger insert (crash or
+    // redelivery between the ledger commit and this write) still re-runs
+    // the idempotent refusal write (no-ops on the derived id) instead of
+    // short-circuiting.
     const refusal = refusalFromGuardianPayload(payload, eventId);
     if (refusal) await ingestRefusal(deps.db, refusal);
+
+    if (!inserted) {
+      // CONTRACT NOTE (violation-driven, NOT an accepted §10 mode): the
+      // XADD stage does NOT re-run on duplicate — an XADD lost after the
+      // ledger commit stays lost from the stream until Tasks 8/9 land
+      // at-least-once append + reader-side event_id dedupe. The ledger is
+      // the system of record (§9 Replay); the stream is a resume surface.
+      return { outcome: "duplicate", eventId };
+    }
 
     // Fan-out to the relay stream ONLY after the ledger commit (§3 stage 3
     // failure semantics: duplicate ⇒ no-op, never a second entry).
