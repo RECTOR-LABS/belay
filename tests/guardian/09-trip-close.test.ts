@@ -30,7 +30,7 @@ import { createKeyPairSignerFromBytes } from "@solana/kit";
 import { BorshCoder, BN } from "@coral-xyz/anchor";
 import { buildDepositFundsIx, buildWithdrawFundsIx } from "@ellipsis-labs/rise";
 import { Keypair, PublicKey } from "@solana/web3.js";
-import { ComputeBudget, LiteSVM } from "litesvm";
+import { ComputeBudget } from "litesvm";
 
 import {
   authorityPda,
@@ -84,7 +84,10 @@ const FLIGHT_SO = path.join(BINARIES_DIR, "phoenix_flight.so");
 // The program's builder code stand-in: a fixture actor with a real Phoenix
 // trader account (register_builder requires one), registered through the
 // `try_setup_flight_builder` legs — flight init, the collateral-transfer
-// permission, builder registration. G-3's fee account is its collateral ATA.
+// permission, builder registration. G-3's fee lands in the builder's PHOENIX
+// TRADER ACCOUNT collateral (vault-tracked; the measured `collected fee`
+// accrues there with a zero SPL-ATA delta), read via a top-level Hawkeye
+// view_margin in the fee test.
 const BUILDER_ACTOR = FIXTURE_JSON.actors.find((a) => a.name === "taker1");
 const BUILDER_FEE_BPS = 100n; // 1% builder fee; flight init caps the exchange-wide fee at 100 bps (the LiteSVM default)
 
@@ -223,10 +226,9 @@ async function setupFlightBuilder(fixture) {
   const permRaw = svm.getAccount(permission);
   const permData = Buffer.from(permRaw.data);
   const permFlags = permData.readBigUInt64LE(80);
-  const { PublicKey: PK } = await import("@solana/web3.js");
   strictEqual(permData.length, 168);
-  strictEqual(new PK(permData.subarray(8, 40)).toBase58(), rootAuthority);
-  strictEqual(new PK(permData.subarray(40, 72)).toBase58(), flightCollateralTransferAuthority());
+  strictEqual(new PublicKey(permData.subarray(8, 40)).toBase58(), rootAuthority);
+  strictEqual(new PublicKey(permData.subarray(40, 72)).toBase58(), flightCollateralTransferAuthority());
   strictEqual(permFlags, 1n << 15n);
 
 

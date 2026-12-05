@@ -51,13 +51,23 @@ use phoenix_rise::ix::flight::{
 use phoenix_rise::ix::hawkeye::{ViewAssetReturn, HAWKEYE_PROGRAM_ID};
 use phoenix_rise::ix::types::Side as RiseSide;
 
+/// The Guardian's own Flight builder authority — the ONLY builder the gated
+/// auto-close may route its fee to (controller design ruling, 2026-12-05;
+/// [Addition] per the §6 additions convention — appended to the
+/// program-internal surface, never reordered). The value below is the TEST
+/// FIXTURE's builder authority stand-in; RECTOR swaps the product value at
+/// deploy, and the fixture registers THIS authority as its builder (the fee
+/// then accrues to the program's own builder code, G-3).
+pub const BUILDER_AUTHORITY: anchor_lang::prelude::Pubkey =
+    anchor_lang::prelude::pubkey!("4aGbsgmMxptuj4tKZLReZjh1obsH4fGaayLYa93qa9aR");
+
 /// The order-CPI index tails (gti, atb, spline) then the Flight builder legs
 /// (§3.9's "Flight builder fee accounts when routed through the program's
-/// builder code"): the registered builder authority, its Phoenix trader
-/// subaccount, Flight's derived global state / builder state /
-/// collateral-transfer authority (passed and re-derived here — the cancel_all
-/// precedent), the collateral-transfer permission PDA, and the exchange root
-/// authority the permission PDA derives from.
+/// builder code"): the builder authority (pinned to `BUILDER_AUTHORITY`
+/// below) and its Phoenix trader subaccount, Flight's derived global state /
+/// builder state / collateral-transfer authority (passed and re-derived
+/// here — the cancel_all precedent), the exchange root authority the
+/// permission PDA derives from, and the collateral-transfer permission PDA.
 const REMAINING_ACCOUNTS: usize = 10;
 
 #[derive(Accounts)]
@@ -315,9 +325,12 @@ fn land_flight_close<'a>(
     let position_lots = position.base_lots.unsigned_abs();
 
     // The close side is opposite the position sign (a long closes with an
-    // ask). A flat account probes with one reduce-only lot — the venue's
-    // ReduceOnly clamp makes any such packet risk-free, so the CPI always
-    // fires and the receipt stays honest.
+    // ask). A flat account probes with one reduce-only lot; on these binaries
+    // the venue REFUSES such a packet (`OrderReduceOnlyIncreaseExposure` — a
+    // 1-lot order over a 0-lot position would increase exposure), so the CPI
+    // aborts: no state change, no receipt — honest and fail-closed (measured
+    // in the fix round; the Task 8 "venue clamp makes it risk-free" reading
+    // does not hold for the flat case).
     let close_side = if position.base_lots > 0 {
         RiseSide::Ask
     } else {
@@ -440,10 +453,11 @@ fn land_flight_close<'a>(
 
 /// The Flight builder legs (§3.9's builder-fee account set): the index tails
 /// first (gti, atb, spline — the §3.10 order-CPI shape), then the builder
-/// authority and its Phoenix trader subaccount, Flight's derived state
-/// accounts (passed and re-derived below — the cancel_all precedent), the
-/// collateral-transfer permission PDA, and the exchange root authority the
-/// permission PDA derives from. Wrong shape is a constraint-failure abort.
+/// authority (pinned to `BUILDER_AUTHORITY`) and its Phoenix trader
+/// subaccount, Flight's derived state accounts (passed and re-derived
+/// below — the cancel_all precedent), the exchange root authority the
+/// permission PDA derives from, and the collateral-transfer permission PDA.
+/// Wrong shape is a constraint-failure abort.
 struct TripCloseTails<'a> {
     gti: AccountInfo<'a>,
     atb: AccountInfo<'a>,
@@ -507,11 +521,19 @@ fn trip_close_tails<'a>(remaining: Vec<AccountInfo<'a>>) -> Result<TripCloseTail
 }
 
 /// S-5 fail-closed on the builder legs before any CPI: every derived account
-/// is re-derived here and a mismatch aborts (a caller cannot steer the fee
-/// to an unregistered builder account by passing a wrong PDA — the venue
-/// would refuse, but the program names the mismatch itself).
+/// is re-derived here and a mismatch aborts. The IDENTITY leg is the
+/// controller's design ruling (fix round, 2026-12-05): the passed builder
+/// authority must EQUAL the program's pinned `BUILDER_AUTHORITY` constant —
+/// a permissionless close can never route the auto-close fee to a
+/// caller-chosen registered builder.
 fn verify_flight_legs(tails: &TripCloseTails) -> Result<()> {
     let builder_authority = to_rise_pubkey(&tails.builder_authority.key());
+    // BUILDER IDENTITY (deploy-time pin): the fee recipient is the Guardian's
+    // own builder and nobody else.
+    require!(
+        builder_authority.as_ref() == BUILDER_AUTHORITY.as_ref(),
+        GuardianError::AccountMismatch
+    );
     // The builder's fee lands in ITS Phoenix trader subaccount (pda 0/0) —
     // the register_builder contract.
     let builder_trader = get_trader_address(&builder_authority, 0, 0);
