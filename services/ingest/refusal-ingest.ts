@@ -6,7 +6,6 @@
 // never re-parses borsh bytes. Refusal rows are slot-guarded by the
 // pipeline (§7.3 / A-4) and their id derives deterministically from the
 // paired ledger event_id, so at-least-once delivery dedupes on insert.
-import { eq } from "drizzle-orm";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { refusals } from "../../db/schema.ts";
@@ -89,9 +88,4 @@ export async function ingestRefusal(db: Db, row: RefusalRow): Promise<boolean> {
     .onConflictDoNothing()
     .returning();
   return inserted.length > 0;
-}
-
-/** Read one policy's refusals (§8 GET /api/refusals shape). */
-export async function refusalsForPolicy(db: Db, policyPda: string) {
-  return db.select().from(refusals).where(eq(refusals.policyPda, policyPda));
 }

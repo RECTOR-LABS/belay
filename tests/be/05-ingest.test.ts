@@ -16,7 +16,7 @@ import { count, eq } from "drizzle-orm";
 
 import { createLedger, createCursors } from "../../db/repos/ledger.ts";
 import { events, refusals } from "../../db/schema.ts";
-import { createIngest, type StreamClient } from "../../services/ingest/pipeline.ts";
+import { createIngest, upstashStreamClient, type StreamClient } from "../../services/ingest/pipeline.ts";
 import { createConsumer } from "../../services/ingest/consumer.ts";
 import { refusalFromGuardianPayload } from "../../services/ingest/refusal-ingest.ts";
 import { decodeGuardianEventLine, guardianEventPayload } from "../../services/venue/guardian-events.ts";
@@ -199,4 +199,35 @@ test("cursor_never_regresses", async () => {
 
   await ingest.advanceCursor(`ingest:${POLICY}`, "events", 310000200, 0);
   assert.equal((await cursorsRepo.get(`ingest:${POLICY}`, "events"))?.lastSlot, 310000200);
+});
+
+test("upstash_xadd_targets_flat_command_body", async () => {
+  // Production seam contract (controller ruling: NO credentials here — the
+  // client is stubbed at fetch): the REST single-command form is a FLAT
+  // array `["XADD", key, "MAXLEN", "~", N, "*", ...fields]`; the 2-D form
+  // is /pipeline and would error on XADD.
+  const calls: { url: string; body: string; auth: string | undefined }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(url),
+      body: String(init?.body),
+      auth: (init?.headers as Record<string, string>)?.Authorization,
+    });
+    return new Response(JSON.stringify({ result: "1710-0" }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const client = upstashStreamClient("https://example.upstash.io", "tok");
+    const id = await client.xadd("events:p1", { event_id: "e1", kind: "Refusal" }, { maxlen: 1000 });
+    assert.equal(id, "1710-0");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://example.upstash.io");
+  assert.equal(calls[0].auth, "Bearer tok");
+  const cmd = JSON.parse(calls[0].body);
+  assert.ok(Array.isArray(cmd) && !Array.isArray(cmd[0]), "flat command array, not the /pipeline 2-D form");
+  assert.deepEqual(cmd.slice(0, 6), ["XADD", "events:p1", "MAXLEN", "~", "1000", "*"]);
+  assert.deepEqual(cmd.slice(6), ["event_id", "e1", "kind", "Refusal"]);
 });

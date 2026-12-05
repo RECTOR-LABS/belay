@@ -50,7 +50,9 @@ export function upstashStreamClient(url = process.env.UPSTASH_REDIS_REST_URL, to
       const res = await fetch(url, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify([cmd]),
+        // Upstash REST single-command form: a FLAT array whose first
+        // element is the command name (the 2-D array form is /pipeline).
+        body: JSON.stringify(cmd),
       });
       if (!res.ok) throw new Error(`Upstash XADD failed: ${res.status}`);
       const body = (await res.json()) as { result?: string; error?: string };
@@ -59,6 +61,25 @@ export function upstashStreamClient(url = process.env.UPSTASH_REDIS_REST_URL, to
       }
       return body.result;
     },
+  };
+}
+
+/** One shared field shape for ledger rows and stream entries. */
+function streamFields(
+  eventId: string,
+  kind: string,
+  slot: number,
+  signature: string,
+  network: string,
+  payload: unknown,
+): Record<string, string> {
+  return {
+    event_id: eventId,
+    kind,
+    slot: String(slot),
+    signature,
+    network,
+    payload: JSON.stringify(payload),
   };
 }
 
@@ -150,6 +171,10 @@ export function createIngest(deps: IngestDeps) {
     }
 
     const network = update.network ?? DEFAULT_NETWORK;
+    const stored =
+      kind === "Refusal" && payload.details !== undefined
+        ? { reason: payload.reason, agentKey: payload.agentKey, details: payload.details }
+        : payload;
     const ledgerInput: LedgerEventInput = {
       eventId,
       signature,
@@ -157,11 +182,12 @@ export function createIngest(deps: IngestDeps) {
       policyPda,
       slot: update.slot,
       kind,
-      payload: payload.details !== undefined && kind === "Refusal"
-        ? { reason: payload.reason, agentKey: payload.agentKey, details: payload.details }
-        : payload,
+      // Store the normalized payload (Refusal keeps reason/agent/details);
+      // Layer-2 digest covers the STORED payload (§1 hash layers: change
+      // detection over what the row holds, not the raw frame).
+      payload: stored,
       digestSha256: createHash("sha256")
-        .update(JSON.stringify({ eventId, slot: update.slot, kind, payload }))
+        .update(JSON.stringify({ eventId, slot: update.slot, kind, payload: stored }))
         .digest("hex"),
       network,
     };
@@ -179,14 +205,7 @@ export function createIngest(deps: IngestDeps) {
     // failure semantics: duplicate ⇒ no-op, never a second entry).
     const streamId = await deps.stream.xadd(
       `events:${policyPda}`,
-      {
-        event_id: eventId,
-        kind,
-        slot: String(update.slot),
-        signature,
-        network,
-        payload: JSON.stringify(ledgerInput.payload),
-      },
+      streamFields(eventId, kind, update.slot, signature, network, ledgerInput.payload),
       { maxlen: STREAM_MAXLEN },
     );
 
