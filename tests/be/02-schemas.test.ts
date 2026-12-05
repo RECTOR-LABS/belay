@@ -188,6 +188,18 @@ test("POST /api/delegate/build and /api/account/build bodies parse", () => {
   }
 });
 
+test("delegate/account build schemas accept §8.1 in-body refusals", () => {
+  // §8: AlreadyDelegated in-body on delegate, NotDelegated on revoke;
+  // TraderAccountExists in-body on account/build — HTTP-200 refused bodies.
+  Schemas.delegateBuild.parse({ outcome: "refused", refusalReason: "AlreadyDelegated", details: null });
+  Schemas.delegateBuild.parse({ outcome: "refused", refusalReason: "NotDelegated", details: null });
+  Schemas.accountBuild.parse({ outcome: "refused", refusalReason: "TraderAccountExists", details: null });
+  // Outside the §8-mandated refusal set the tx arm still doesn't match a refused body:
+  assert.throws(() =>
+    Schemas.delegateBuild.parse({ outcome: "refused", refusalReason: null, details: null }),
+  );
+});
+
 test("GET /api/account body parses as state or NoTraderAccount refusal", () => {
   Schemas.account.parse({ outcome: "refused", refusalReason: "NoTraderAccount", details: null });
   Schemas.account.parse({ authority: "Wa11et", state: { slot: 900 } });

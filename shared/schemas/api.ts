@@ -123,8 +123,8 @@ export const BuildTxResponse = z.object({
   signers: z.array(z.string()),
 });
 export const OrdersBuildResponse = z.union([BuildTxResponse, DomainRefusal]);
-export const DelegateBuildResponse = BuildTxResponse;
-export const AccountBuildResponse = BuildTxResponse;
+export const DelegateBuildResponse = z.union([BuildTxResponse, DomainRefusal]);
+export const AccountBuildResponse = z.union([BuildTxResponse, DomainRefusal]);
 
 // GET /api/account → trader-account state by authority, or NoTraderAccount
 // in-body. §8 pins no field list for the venue trader state, so the state
