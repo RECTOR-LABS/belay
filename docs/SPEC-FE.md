@@ -235,7 +235,7 @@ report-uri /api/csp-report
 | `default-src 'self'` | Everything is first-party; anything else must be justified below |
 | `script-src 'strict-dynamic' + nonce` | Next.js hydration needs inline bootstrap; nonce+strict-dynamic blocks injected scripts while allowing the framework's loads |
 | `style-src 'unsafe-inline'` | Tailwind v4 and Radix inject inline styles; no style CDN is used |
-| `connect-src` pinned endpoints | The client talks only to our API and, for wallet-adapter transaction submission (F-3, and F-5 option (b) if chosen), the configured RPC endpoint — one origin derived from `SOLANA_RPC_ENDPOINT` at build time; no open egress. Phoenix's REST/WS are never called from the browser: SPEC-BE §7.0 places the venue socket on the Daemon, and all venue reads arrive via `/api/*` |
+| `connect-src` pinned endpoints | The client talks only to our API and, for wallet-adapter transaction submission (F-3), the configured RPC endpoint — one origin derived from `SOLANA_RPC_ENDPOINT` at build time; no open egress. Phoenix's REST/WS are never called from the browser: SPEC-BE §7.0 places the venue socket on the Daemon, and all venue reads arrive via `/api/*` |
 | `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'` | No embedding, plugins or base hijack on an instrument that signs transactions |
 | `report-uri` | Violations surface in CI-era monitoring before submission |
 
