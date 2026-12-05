@@ -192,12 +192,42 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
         );
     }
 
-    // Check 5 (FR-06, Task 7): on-chain tripwire — oracle age ≤
-    //   `tripwire_stale_slots` and |oracle − mark|/mark ≤
-    //   `tripwire_divergence_bp`, else `VenueTripwire` refusal (check_index 5)
-    //   plus `trip_state → reduce_only`; needs `oracle_price_account` /
-    //   `market_stats` accounts, added by Task 7. Stub: no-op, passes.
-    let _ = check_index::TRIPWIRE;
+    // Check 5 (FR-06): on-chain tripwire — oracle age ≤ `tripwire_stale_slots`
+    // and |oracle − mark|/mark ≤ `tripwire_divergence_bp` (risk-increasing
+    // only). The fixture's oracle feed is the delegated price oracle inside
+    // the perp asset map (`updateOraclePrices` writes the price + publish
+    // slot there; the LiteSVM fixture has no Pyth account), so the §3.9
+    // "oracle_price_account" is the map this account set already carries and
+    // the "market_stats (mark reference)" math comes from this market's
+    // orderbook — no new accounts, no reordering of the check chain. A breach
+    // is §7's ONE state-writing refusal: `trip_state → reduce_only` inside
+    // this successful transaction, then the typed refusal lands with the
+    // honest oracle context. Structure failures (`AccountMismatch`,
+    // `OraclePriceUnavailable`) abort per the §6 landing split — the `?` on
+    // the read — and never trip the policy.
+    if o.risk_class == OrderRiskClass::RiskIncreasing {
+        let reading = checks::read_tripwire(&ctx.accounts.perp_asset_map, &ctx.accounts.market)?;
+        if checks::ensure_tripwire(
+            &ctx.accounts.perp_asset_map,
+            reading.mark_price_bp,
+            &ctx.accounts.market,
+        )
+        .is_err()
+        {
+            policy.trip_state = TripState::ReduceOnly;
+            policy.updated_slot = slot;
+            policy.try_serialize(&mut &mut ctx.accounts.policy.try_borrow_mut_data()?[..])?;
+            return refuse(
+                RefusalReason::VenueTripwire,
+                check_index::TRIPWIRE,
+                RefusalDetails {
+                    oracle_age_slots: Some(reading.oracle_age_slots),
+                    divergence_bp: Some(reading.divergence_bp),
+                    ..RefusalDetails::default()
+                },
+            );
+        }
+    }
 
     // Check 6 fires at its canonical §3.9 position (row 6, before every row-7
     // check) at the E_now site below — the same Hawkeye margin read the D-2
@@ -678,8 +708,11 @@ fn position_notional_cents(
     (micro_usd / 10_000).min(u64::MAX as u128) as u64
 }
 
-/// Reads the market's `asset_id` from the orderbook header (offset 32).
-fn orderbook_asset_id(orderbook: &AccountInfo) -> std::result::Result<u32, GuardianError> {
+/// Reads the market's `asset_id` from the orderbook header (offset 32) — the
+/// perp asset map entry selector the FR-06 tripwire shares (checks.rs).
+pub(crate) fn orderbook_asset_id(
+    orderbook: &AccountInfo,
+) -> std::result::Result<u32, GuardianError> {
     let data = orderbook
         .try_borrow_data()
         .map_err(|_| GuardianError::AccountMismatch)?;
@@ -693,17 +726,14 @@ fn orderbook_asset_id(orderbook: &AccountInfo) -> std::result::Result<u32, Guard
 
 // --- price math ---------------------------------------------------------------
 
-/// Mark reference for check 8, from the Hawkeye mark price ticks and the
-/// market config header. Returns `(reference_price_bp, quote_lots_per_base_lot)`;
-/// price-bp units: 1 bp = $0.0001 (so SOL at $150.00 reads 1_500_000).
-fn mark_reference(
+/// Reads the orderbook header's price fields (base-lot decimals, tick size).
+/// Wrong owner or a short header is a constraint-failure abort.
+fn orderbook_price_header(
     orderbook: &AccountInfo,
-    bbo: &ViewBboReturn,
-) -> std::result::Result<(u64, u64), GuardianError> {
-    let data = match orderbook.try_borrow_data() {
-        Ok(data) => data,
-        Err(_) => return Err(GuardianError::AccountMismatch),
-    };
+) -> std::result::Result<(i8, u64), GuardianError> {
+    let data = orderbook
+        .try_borrow_data()
+        .map_err(|_| GuardianError::AccountMismatch)?;
     if data.len() < ORDERBOOK_HEADER_MIN_LEN
         || orderbook.owner.as_ref() != phoenix_id_bytes().as_ref()
     {
@@ -712,18 +742,56 @@ fn mark_reference(
     let base_lots_decimals = data[ORDERBOOK_BASE_LOTS_DECIMALS_OFFSET] as i8;
     let mut tick_bytes = [0u8; 8];
     tick_bytes.copy_from_slice(&data[ORDERBOOK_TICK_SIZE_OFFSET..ORDERBOOK_TICK_SIZE_OFFSET + 8]);
-    let tick_size = u64::from_le_bytes(tick_bytes);
-    let price_qpb = match mark_price_ticks(bbo).checked_mul(tick_size) {
+    Ok((base_lots_decimals, u64::from_le_bytes(tick_bytes)))
+}
+
+/// ticks → price-bp given the header fields (1 bp = $0.0001, so SOL at
+/// $150.00 reads 1_500_000): ticks × tick_size = quote lots per base LOT,
+/// × 10^base_lots_decimals = micro-USD per base unit, ÷ 100 = price-bp.
+/// THE conversion for every mark/oracle price in this program — the §3.9
+/// check-8 mark reference and the FR-06 tripwire (checks.rs) share it.
+fn ticks_to_reference_bp(
+    base_lots_decimals: i8,
+    tick_size: u64,
+    ticks: u64,
+) -> std::result::Result<u64, GuardianError> {
+    let price_qpb = match ticks.checked_mul(tick_size) {
         Some(qpb) if qpb > 0 => qpb,
         _ => return Err(GuardianError::AccountMismatch),
     };
-    // Quote lots per base UNIT: qpb × 10^base_lots_decimals; cents ×100 = bp.
     let scale = match 10u128.checked_pow(base_lots_decimals.clamp(0, 18) as u32) {
         Some(scale) => scale,
         None => return Err(GuardianError::AccountMismatch),
     };
-    let micro_per_base_unit = price_qpb as u128 * scale;
-    Ok(((micro_per_base_unit / 100) as u64, price_qpb))
+    Ok(((price_qpb as u128 * scale / 100) as u64).max(1))
+}
+
+/// ticks → price-bp off an orderbook header; the FR-06 tripwire's shared
+/// conversion (checks.rs `read_tripwire`/`ensure_tripwire`).
+pub(crate) fn reference_bp_from_ticks(
+    orderbook: &AccountInfo,
+    ticks: u64,
+) -> std::result::Result<u64, GuardianError> {
+    let (base_lots_decimals, tick_size) = orderbook_price_header(orderbook)?;
+    ticks_to_reference_bp(base_lots_decimals, tick_size, ticks)
+}
+
+/// Mark reference for check 8, from the Hawkeye mark price ticks and the
+/// market config header. Returns `(reference_price_bp, quote_lots_per_base_lot)`;
+/// price-bp units: 1 bp = $0.0001 (so SOL at $150.00 reads 1_500_000).
+fn mark_reference(
+    orderbook: &AccountInfo,
+    bbo: &ViewBboReturn,
+) -> std::result::Result<(u64, u64), GuardianError> {
+    let (base_lots_decimals, tick_size) = orderbook_price_header(orderbook)?;
+    let price_qpb = match mark_price_ticks(bbo).checked_mul(tick_size) {
+        Some(qpb) if qpb > 0 => qpb,
+        _ => return Err(GuardianError::AccountMismatch),
+    };
+    Ok((
+        ticks_to_reference_bp(base_lots_decimals, tick_size, mark_price_ticks(bbo))?,
+        price_qpb,
+    ))
 }
 
 /// Hawkeye `ViewBbo` mark ticks — the same field the §3.14 oracle reference

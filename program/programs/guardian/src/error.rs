@@ -56,4 +56,10 @@ pub enum GuardianError {
     /// On the order path this is a domain refusal (successful tx); it never
     /// closes a position (FR-04 — `trip_close` is the separate gated path).
     DailyLossLimit,
+    /// SPEC-BE §6 additions: the oracle price account carries no usable price
+    /// or slot for the FR-06 tripwire read (§3.9 check 5 / §3.12). Fail closed
+    /// (§6): an unreadable oracle can neither clear the tripwire nor trip the
+    /// policy, so this aborts as misuse — appended to the [NORMATIVE]
+    /// additions list, never reordered.
+    OraclePriceUnavailable,
 }

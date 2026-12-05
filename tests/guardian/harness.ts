@@ -5,6 +5,7 @@
 // Refusal landing model (PROGRAM-SPEC §7 [NORMATIVE]): a domain refusal is a
 // SUCCESSFUL transaction — no CPI, `Refusal` event emitted, no `OrderSettled`.
 // Aborts (`#[error_code]`) are misuse only; `expectAbort` asserts failure instead.
+import { strictEqual } from "node:assert";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
@@ -607,6 +608,119 @@ export function setClock(fixture, unixTimestamp, slotBump = 1n) {
   clock.slot += slotBump;
   clock.unixTimestamp = BigInt(unixTimestamp);
   svm.setClock(clock);
+}
+
+// --- FR-06 oracle control (Task 7) ---------------------------------------------
+//
+// The fixture's oracle surface: there is no Pyth feed — the delegated price
+// oracle (signer seed "price-oracle") writes per-asset prices and publish
+// slots into the Phoenix perp asset map via `updateOraclePrices`
+// (UpdateOraclePricesWithOrdering). The tripwire (§3.9 check 5) reads that
+// account byte-wise; a frozen publish slot vs an advanced Clock slot is the
+// pusher-stopped semantics, and this helper is the "pusher resumed" leg.
+
+// The fixture's delegated-oracle permission account (createOraclePermission).
+const ORACLE_PERMISSION = "DamWDo1h7UiDiXd7vSTbeiNGdLV9nSLYCnohi3JBTEQS";
+const SOL_PRICE_ATOMS = 150_000; // $150.00 at the fixture's 3-decimal scale
+
+// Varies update messages on a per-fixture counter (LiteSVM duplicate guard).
+function oracleNonceInstruction(fixture) {
+  fixture.oracleNonce = (fixture.oracleNonce ?? 0n) + 1n;
+  return {
+    programAddress: "11111111111111111111111111111111",
+    accounts: [
+      { address: fixture.payer.address, role: 3 },
+      { address: fixture.stranger.address, role: 1 },
+    ],
+    data: Buffer.from((() => {
+      const d = Buffer.alloc(12);
+      d.writeUInt32LE(2, 0); // system transfer
+      d.writeBigUInt64LE(fixture.oracleNonce, 4);
+      return d;
+    })()),
+  };
+}
+
+// "Pusher resumed": a real updateOraclePrices transaction from the fixture's
+// delegated oracle authority — refreshes the SOL publish slot to the current
+// Clock slot at mark_and_spot $150.00 and asserts the fresh slot.
+//
+// Clock discipline (measured, not assumed): the venue's update walk burns
+// compute proportional to the gap between the Clock `unix_timestamp` and the
+// fixture epoch (ts 1.7e9+ exceeds any meter; ts ≈ 0 fits the 200k default —
+// the fixture's own setup ran this instruction there). So the update runs at
+// the fixture epoch with the slot advanced one step, stamping a FRESH publish
+// slot, and the test clock (`restoreUnixTimestamp` + one slot) is restored
+// afterwards.
+export async function pusherResumed(fixture, restoreUnixTimestamp) {
+  const authority = await fixtureSigner("price-oracle");
+  const disc = Buffer.from(
+    createHash("sha256").update("global:update_oracle_prices_with_ordering").digest().subarray(0, 8),
+  );
+  const u64 = (n) => {
+    const b = Buffer.alloc(8);
+    b.writeBigUInt64LE(BigInt(n), 0);
+    return b;
+  };
+  const symbol = Buffer.alloc(16);
+  Buffer.from("SOL", "ascii").copy(symbol);
+  const data = Buffer.concat([
+    disc,
+    u64(1_900_000_001n), // update_timestamp (fixture sequence base)
+    Buffer.from([0x01, 0x00, 0x00, 0x00]), // one update (borsh Vec len u32)
+    symbol,
+    Buffer.from([1]), // perp price present
+    u64(SOL_PRICE_ATOMS), Buffer.from([3]), // value + expo
+    u64(SOL_PRICE_ATOMS), Buffer.from([3]), // spot (mark_and_spot)
+    Buffer.from([0]), // flags
+  ]);
+  const ix = {
+    programAddress: PHOENIX_PROGRAM_ID,
+    accounts: [
+      { address: PHOENIX_PROGRAM_ID, role: 0 },
+      { address: PHOENIX_LOG_AUTHORITY, role: 0 },
+      { address: PHOENIX_GLOBAL_CONFIGURATION, role: 0 },
+      { address: authority.address, role: 2 }, // the delegated oracle authority signs
+      { address: ORACLE_PERMISSION, role: 1 },
+      { address: FIXTURE_JSON.addresses.perpAssetMap, role: 1 },
+    ],
+    data,
+  };
+  setClock(fixture, 0n, 1n); // fixture epoch for the update; slot +1
+  const rec = await sendTx(fixture.litesvm, [oracleNonceInstruction(fixture), ix], [
+    fixture.payer,
+    authority,
+  ]);
+  if (!rec.ok) {
+    setClock(fixture, restoreUnixTimestamp);
+    throw new Error(`updateOraclePrices failed: ${rec.errName}\n${rec.logs.join("\n")}`);
+  }
+  // The publish slot moved to the current slot, price back at $150.00.
+  const entry = solOracleEntry(fixture);
+  strictEqual(entry.slot, fixture.litesvm.getClock().slot);
+  strictEqual(entry.ticks, SOL_PRICE_ATOMS);
+  setClock(fixture, restoreUnixTimestamp, 1n);
+  return rec;
+}
+
+// Perp asset map geometry (phoenix-rise-accounts 0.17.0): 48-byte header +
+// 1024 fixed 1584-byte entries; SOL = asset 2. The delegated oracle's
+// `last_exchange_perp_price` [TicksAtSlot; 5] sits at entry offset 184.
+const SOL_ORACLE_ENTRY = 48 + 2 * 1584;
+const SOL_ORACLE_PRICES_OFFSET = 184;
+
+// The live delegated-oracle price entry for SOL (first TicksAtSlot with a
+// nonzero publish slot — the program's resolution, mirrored).
+export function solOracleEntry(fixture) {
+  const d = Buffer.from(fixture.litesvm.getAccount(FIXTURE_JSON.addresses.perpAssetMap).data);
+  for (let i = 0; i < 5; i++) {
+    const o = SOL_ORACLE_ENTRY + SOL_ORACLE_PRICES_OFFSET + i * 16;
+    const slot = d.readBigUInt64LE(o);
+    if (slot !== 0n) {
+      return { index: i, offset: o, slot, ticks: Number(d.readBigInt64LE(o + 8)) };
+    }
+  }
+  throw new Error("no live oracle price entry in the perp asset map");
 }
 
 // Decodes every guardian event in a receipt's logs through the IDL event coder.

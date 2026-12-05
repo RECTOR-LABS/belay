@@ -21,9 +21,10 @@ use instructions::revoke_delegation::__client_accounts_revoke_delegation;
 use instructions::set_auto_close::__client_accounts_set_auto_close;
 use instructions::set_limits::__client_accounts_set_limits;
 use instructions::snapshot_equity::__client_accounts_snapshot_equity;
+use instructions::trip::__client_accounts_trip;
 use instructions::{
     AddAgent, CreatePolicyAndDelegate, Kill, Order, Rearm, RevokeAgent, RevokeDelegation,
-    SetAutoClose, SetLimits, SnapshotEquity,
+    SetAutoClose, SetLimits, SnapshotEquity, Trip,
 };
 use state::RopeArgs;
 
@@ -81,6 +82,13 @@ pub mod guardian {
         o: state::OrderArgs,
     ) -> Result<events::OrderOutcome> {
         instructions::order::order(ctx, o)
+    }
+
+    /// §3.12 `trip`: permissionless condition-gated tripwire (S-2, FR-06) —
+    /// reads the §3.9 check-5 condition on-chain in this transaction and flips
+    /// `trip_state → reduce_only` only; never kills.
+    pub fn trip(ctx: Context<Trip>) -> Result<()> {
+        instructions::trip::trip(ctx)
     }
 
     /// §3.14 `snapshot_equity`: permissionless equity write (S-11, D-1/D-2).

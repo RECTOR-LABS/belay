@@ -30,6 +30,7 @@ import {
   PHOENIX_LOG_AUTHORITY,
   PHOENIX_PROGRAM_ID,
   policyPda,
+  pusherResumed,
   registerTraderAccount,
   sendSnapshotEquity,
   sendTx,
@@ -408,6 +409,11 @@ test("overnight_move_measured_from_last_snapshot — D measured from the pre-mid
   await withdrawCollateral(fixture, fixture.owner, OVERNIGHT_WITHDRAW_ATOMS, fixture.depositTokenAccount);
   setClock(fixture, T_POST + 2n);
   await sendSnapshotEquity(fixture, fixture.stranger);
+  // §5.5 row 5 precedes row 6: the 200-slot cooldown jump staled the oracle
+  // publish slot, so the tripwire (Task 7) would refuse VenueTripwire before
+  // the daily-loss check. The pusher resumes first — this test isolates the
+  // D measurement (check 6) against a fresh feed.
+  await pusherResumed(fixture, T_POST + 2n);
 
   // The risk-increasing order refuses with DailyLossLimit: D = 1_000_000 −
   // 940_000 = 60_000 ≥ the 50_000-cent rope limit, measured from the

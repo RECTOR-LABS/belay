@@ -11,7 +11,8 @@
 //! The signatures below are the Task 6–8 consumption surface (plan-pinned).
 
 use crate::error::GuardianError;
-use crate::instructions::trader::trader_seats;
+use crate::instructions::order::{orderbook_asset_id, reference_bp_from_ticks};
+use crate::instructions::trader::{phoenix_id_bytes, trader_seats};
 use crate::state::*;
 use anchor_lang::prelude::*;
 
@@ -185,5 +186,179 @@ pub fn ensure_daily_loss(policy: &Policy, equity_now_cents: u64) -> Result<()> {
         loss < policy.daily_loss_limit_usd_cents,
         GuardianError::DailyLossLimit
     );
+    Ok(())
+}
+
+// --- FR-06 tripwire (§3.9 check 5 / §3.12) -------------------------------------
+//
+// Oracle surface in the LiteSVM fixture: there is no Pyth feed — the
+// delegated price oracle writes the per-asset price and its publish slot into
+// Phoenix's perp asset map (`updateOraclePrices` / UpdateOraclePricesWith-
+// Ordering). The "oracle price account" is therefore that map, and the mark
+// reference ("market_stats" in §3.9/§3.12) is the market's orderbook/config,
+// whose header carries the asset id, tick size and base-lot decimals the
+// ticks→price-bp conversion needs (the same conversion as the §3.9 check-8
+// mark reference).
+
+/// Phoenix perp asset map geometry (phoenix-rise-accounts 0.17.0,
+/// `PerpAssetMapHeader` + `PerpAssetMapEntry`, repr(C)): 48-byte header,
+/// 1024 fixed 1584-byte entries. Per entry: symbol `[u8;16]` @0, metadata
+/// @16 — `PriceComponent` (sequence @16, `MarkPrice` @32): venue mark
+/// `TicksAtSlot{slot u64, ticks i64}` @32, spot components @48, and
+/// `PerpPriceComponent` @184 whose `last_exchange_perp_price: [TicksAtSlot; 5]`
+/// — the delegated oracle's price + publish slot — sits @184..264.
+const PAM_HEADER_LEN: usize = 48;
+const PAM_ENTRY_LEN: usize = 1_584;
+const PAM_ENTRIES: usize = 1_024;
+const PAM_ACCOUNT_LEN: usize = PAM_HEADER_LEN + PAM_ENTRIES * PAM_ENTRY_LEN;
+/// `MarkPrice.price` — the venue mark `TicksAtSlot{slot u64, ticks i64}`.
+const ENTRY_MARK_OFFSET: usize = 32;
+const ENTRY_ORACLE_PRICES_OFFSET: usize = 184;
+const ENTRY_ORACLE_SLOTS: usize = 5;
+const TICKS_AT_SLOT_LEN: usize = 16;
+
+/// The measured §3.9 check-5 tripwire state, read byte-wise from the oracle
+/// account. Carries the honest `Refusal`/`Tripped` context (oracle slot, age,
+/// divergence) alongside the verdict.
+pub struct TripwireReading {
+    /// Publish slot of the live delegated-oracle price.
+    pub oracle_slot: u64,
+    /// Current slot minus `oracle_slot`.
+    pub oracle_age_slots: u64,
+    /// `|oracle − mark|/mark` in bp, against the caller's mark reference.
+    pub divergence_bp: u32,
+    /// The oracle price in price-bp units (1 bp = $0.0001).
+    pub oracle_price_bp: u64,
+    /// The mark reference the divergence was measured against (price-bp).
+    pub mark_price_bp: u64,
+}
+
+impl TripwireReading {
+    /// §3.9 check 5 / FR-06 breach: oracle stale (> `tripwire_stale_slots`),
+    /// diverged (> `tripwire_divergence_bp`), or no usable oracle price
+    /// (§6 fail closed). Bounds come from the PROGRAM constants (§3.1
+    /// [NORMATIVE call]) — a breach never reads a literal.
+    pub fn is_breach(&self) -> bool {
+        self.oracle_age_slots > ROPE_TRIPWIRE_STALE_SLOTS
+            || self.divergence_bp > ROPE_TRIPWIRE_DIVERGENCE_BP
+    }
+}
+
+/// Reads one `TicksAtSlot{slot u64, ticks i64}` price entry.
+fn read_ticks_at_slot(data: &[u8], offset: usize) -> Result<(u64, u64)> {
+    let slot = u64::from_le_bytes(
+        data[offset..offset + 8]
+            .try_into()
+            .map_err(|_| GuardianError::AccountMismatch)?,
+    );
+    let ticks = i64::from_le_bytes(
+        data[offset + 8..offset + TICKS_AT_SLOT_LEN]
+            .try_into()
+            .map_err(|_| GuardianError::AccountMismatch)?,
+    );
+    Ok((
+        slot,
+        u64::try_from(ticks).map_err(|_| GuardianError::OraclePriceUnavailable)?,
+    ))
+}
+
+/// The §3.9 check-5 byte read shared by `read_tripwire` and `ensure_tripwire`:
+/// the delegated oracle's live price — the asset entry's
+/// `last_exchange_perp_price` row with the LATEST nonzero publish slot (tie:
+/// lowest index) — and the entry's stored venue mark ticks. Structural
+/// failures are `AccountMismatch` aborts; no usable oracle price is
+/// `OraclePriceUnavailable` (§6: fail closed, an unreadable oracle can
+/// neither clear the tripwire nor trip the policy).
+fn tripwire_ticks(
+    oracle_price_account: &UncheckedAccount,
+    market_stats: &UncheckedAccount,
+) -> Result<(u64, u64, u64)> {
+    let asset_id = orderbook_asset_id(market_stats)? as usize;
+    require!(asset_id < PAM_ENTRIES, GuardianError::AccountMismatch);
+    let entry = PAM_HEADER_LEN + asset_id * PAM_ENTRY_LEN;
+    require!(
+        oracle_price_account.owner.as_ref() == phoenix_id_bytes().as_ref(),
+        GuardianError::AccountMismatch
+    );
+    let data = oracle_price_account
+        .try_borrow_data()
+        .map_err(|_| GuardianError::AccountMismatch)?;
+    require!(data.len() == PAM_ACCOUNT_LEN, GuardianError::AccountMismatch);
+
+    let mut live: Option<(u64, u64)> = None;
+    for i in 0..ENTRY_ORACLE_SLOTS {
+        let (slot, ticks) =
+            read_ticks_at_slot(&data, entry + ENTRY_ORACLE_PRICES_OFFSET + i * TICKS_AT_SLOT_LEN)?;
+        if slot == 0 || ticks == 0 {
+            continue;
+        }
+        if live.is_none_or(|(best, _)| slot > best) {
+            live = Some((slot, ticks));
+        }
+    }
+    let (oracle_slot, oracle_ticks) =
+        live.ok_or(GuardianError::OraclePriceUnavailable)?;
+    let (_mark_slot, mark_ticks) = read_ticks_at_slot(&data, entry + ENTRY_MARK_OFFSET)?;
+    require!(mark_ticks > 0, GuardianError::AccountMismatch);
+    Ok((oracle_slot, oracle_ticks, mark_ticks))
+}
+
+/// `|oracle − mark|/mark` in bp, saturating at `u32::MAX` (a wildly diverged
+/// oracle must never wrap into a pass).
+fn divergence_bp(oracle_price_bp: u64, mark_price_bp: u64) -> u32 {
+    ((oracle_price_bp as i128 - mark_price_bp as i128).unsigned_abs() * 10_000
+        / u128::from(mark_price_bp.max(1)))
+    .min(u32::MAX as u128) as u32
+}
+
+/// The measured tripwire state: oracle price + publish slot off the oracle
+/// account, divergence against the stored venue mark (converted through the
+/// `market_stats` header — the check-8 reference math). Aborts on structure
+/// (`AccountMismatch`) or an unusable oracle (`OraclePriceUnavailable`) per
+/// §6 — callers treat `Ok` as verdict-ready.
+pub fn read_tripwire(
+    oracle_price_account: &UncheckedAccount,
+    market_stats: &UncheckedAccount,
+) -> Result<TripwireReading> {
+    let (oracle_slot, oracle_ticks, mark_ticks) = tripwire_ticks(oracle_price_account, market_stats)?;
+    let mark_price_bp = reference_bp_from_ticks(market_stats, mark_ticks)?;
+    let oracle_price_bp = reference_bp_from_ticks(market_stats, oracle_ticks)?;
+    let oracle_age_slots = Clock::get()?.slot.saturating_sub(oracle_slot);
+    Ok(TripwireReading {
+        oracle_slot,
+        oracle_age_slots,
+        divergence_bp: divergence_bp(oracle_price_bp, mark_price_bp),
+        oracle_price_bp,
+        mark_price_bp,
+    })
+}
+
+/// §3.9 check 5 (FR-06): the typed tripwire verdict — `Ok(())` passes,
+/// `Err(VenueTripwire)` is the §7 state-writing refusal, and every other
+/// error aborts. `mark_price_bp` is the caller's mark reference in price-bp
+/// (on the wired `order` path the stored venue mark, read by `read_tripwire`);
+/// the brief's two-argument signature carries no market context, so the
+/// `market_stats` account joins it for the asset/tick conversion — the only
+/// change to the pinned surface, recorded in the task report.
+///
+/// Fail closed (§6): an account with no usable oracle price breaches (an
+/// unusable oracle can neither clear the tripwire nor be probed). On the
+/// wired `order` path `read_tripwire` has already converted that case to its
+/// §6 abort, so this arm never fires there.
+pub fn ensure_tripwire(
+    oracle_price_account: &UncheckedAccount,
+    mark_price_bp: u64,
+    market_stats: &UncheckedAccount,
+) -> Result<()> {
+    let (oracle_slot, oracle_ticks, _mark_ticks) = tripwire_ticks(oracle_price_account, market_stats)?;
+    let oracle_price_bp = reference_bp_from_ticks(market_stats, oracle_ticks)?;
+    let reading = TripwireReading {
+        oracle_slot,
+        oracle_age_slots: Clock::get()?.slot.saturating_sub(oracle_slot),
+        divergence_bp: divergence_bp(oracle_price_bp, mark_price_bp),
+        oracle_price_bp,
+        mark_price_bp,
+    };
+    require!(!reading.is_breach(), GuardianError::VenueTripwire);
     Ok(())
 }
