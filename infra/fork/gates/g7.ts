@@ -40,6 +40,7 @@ import {
   SPLINE,
   traderAccountPda,
   loadPolicy,
+  enumVariantName,
   assertOracleBinding,
 } from "./common.ts";
 import { assertStagedPolicy, ensureFlightStaged } from "./trip-close.ts";
@@ -84,7 +85,10 @@ function assertVenueTripwire(rec) {
   assert(!rec.failed, `expected the tripwire refusal tx to succeed, it aborted: ${rec.logs.join("\n")}`);
   const refusal = guardianEvents(rec.logs).find((e) => e.name === "Refusal");
   assert(refusal, "Refusal event missing from the tripwire leg");
-  assert(refusal.data.reason === 7, `wrong refusal variant ${refusal.data.reason}, expected VenueTripwire`); // RefusalReason index 7
+  assert(
+    enumVariantName(refusal.data.reason) === "VenueTripwire",
+    `wrong refusal variant ${JSON.stringify(refusal.data.reason)}, expected VenueTripwire`,
+  );
   const tripped = guardianEvents(rec.logs).find((e) => e.name === "Tripped");
   assert(tripped, "Tripped event missing from the tripwire leg");
 }

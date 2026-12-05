@@ -178,11 +178,14 @@ export function decodeType(name, data) {
   return coder.types.decode(name, Buffer.from(data));
 }
 
-// Reads the policy account and decodes it through the IDL `Policy` type.
+// Reads the policy account and decodes it through the IDL `Policy` type —
+// the on-chain layout carries the 8-byte Anchor account discriminator, which
+// coder.accounts.decode strips (types.decode on the full buffer misaligns
+// every field; the suite's own readers use the accounts coder).
 export async function loadPolicy(owner) {
   const info = await conn.getAccountInfo(pk(policyPda(owner)));
   if (!info) return null;
-  return decodeType("Policy", info.data);
+  return coder.accounts.decode("Policy", Buffer.from(info.data));
 }
 
 // Reads the two Phoenix seat fields straight out of raw trader-account bytes.

@@ -33,6 +33,7 @@ import {
   SPLINE,
   traderAccountPda,
   assertOracleBinding,
+  enumVariantName,
 } from "./common.ts";
 import { assertStagedPolicy } from "./trip-close.ts";
 
@@ -76,8 +77,8 @@ function expectRefusal(rec, reason) {
   const refusal = guardianEvents(rec.logs).find((e) => e.name === "Refusal");
   assert(refusal, `Refusal event missing: ${rec.logs.filter((l) => l.startsWith("Program data")).join("\n")}`);
   assert(
-    refusal.data.reason === 0, // RefusalReason::UnauthorizedAgent
-    `wrong refusal reason variant ${refusal.data.reason}, expected UnauthorizedAgent`,
+    enumVariantName(refusal.data.reason) === "UnauthorizedAgent",
+    `wrong refusal reason variant ${JSON.stringify(refusal.data.reason)}, expected UnauthorizedAgent`,
   );
   assert(!guardianEvents(rec.logs).some((e) => e.name === "OrderSettled"), "OrderSettled present in a refused tx — §7 violation");
 }
