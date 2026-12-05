@@ -1,0 +1,29 @@
+use anchor_lang::prelude::*;
+
+/// PROGRAM-SPEC §6 typed error enum, in SPEC-BE §6 order.
+///
+/// Landing split [NORMATIVE]: everything this program emits as an abort is
+/// misuse or constraint failure — a domain refusal is a successful transaction
+/// carrying a `Refusal` event (§7). The two Task-3 instructions are
+/// Owner-guarded misuse territory, so aborts are their correct landing.
+///
+/// Additions to SPEC-BE §6's list [NORMATIVE call, marked per the program spec]:
+/// - `InvalidLimitArgs`: rope / argument validation (§6 additions table).
+/// - `AccountMismatch`: S-5 constraint failures (§6 additions table).
+#[error_code]
+pub enum GuardianError {
+    /// `create_policy_and_delegate` over an existing third-party delegation
+    /// (SPEC-BE §6 inverse guard).
+    AlreadyDelegated,
+    /// Trader account `position_authority ≠ authority_pda` (S-5); here:
+    /// `revoke_delegation` with nothing to revoke.
+    NotDelegated,
+    /// Any non-owner attempt at an Owner-only instruction (S-6), including a
+    /// trader account whose wallet `authority` is not the signer.
+    OwnerOnly,
+    /// [Addition] Rope or argument validation (§3.1 / §3.2).
+    InvalidLimitArgs,
+    /// [Addition] An S-5 constraint failure raised before handler code (pinned
+    /// Phoenix program id) or by a mis-shaped trader account payload.
+    AccountMismatch,
+}

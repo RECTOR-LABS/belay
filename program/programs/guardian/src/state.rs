@@ -1,0 +1,193 @@
+use crate::error::GuardianError;
+use anchor_lang::prelude::*;
+
+pub const MAX_MARKETS: usize = 8;
+pub const MAX_AGENTS: usize = 8;
+
+/// Fixed capacity for the fixed-size allowlists (PROGRAM-SPEC §4 [NORMATIVE call]).
+pub const ROPE_TRIPWIRE_STALE_SLOTS: u64 = 30;
+pub const ROPE_TRIPWIRE_DIVERGENCE_BP: u32 = 100;
+
+/// Program defaults written at arm time for rope fields the `RopeArgs` surface does
+/// not yet carry; `set_limits` (Tasks 4+) owns widening them.
+const DEFAULT_NOTIONAL_BP: u32 = 10_000;
+const DEFAULT_SLIPPAGE_BP: u16 = 500;
+
+/// SPEC-BE §4 closed trip-state enum.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TripState {
+    Armed,
+    ReduceOnly,
+    Killed,
+}
+
+/// Seat the trader account's `position_authority` currently holds (SPEC-BE §4).
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DelegateState {
+    WalletAuthority,
+    PolicyPda,
+}
+
+/// Snapshot of the equity baseline (S-11, ADR-5). Units per contract §4.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Snapshot {
+    pub equity_usd_cents: u64,
+    pub taken_at: i64,
+    pub slot: u64,
+}
+
+/// Rope argument carried by `create_policy_and_delegate` (§3.1) and later by
+/// `set_limits` (§3.2). USD integer cents; leverage is the post-fill cap.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
+pub struct RopeArgs {
+    pub max_leverage: u16,
+    pub daily_loss_limit_usd_cents: u64,
+    pub markets_allowlist: Vec<Pubkey>,
+}
+
+/// Event payload mirror of the rope, carried by `PolicyTransition` (§5).
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
+pub struct PolicySnapshot {
+    pub max_leverage: u16,
+    pub daily_loss_limit_usd_cents: u64,
+    pub markets_allowlist: Vec<Pubkey>,
+}
+
+impl PolicySnapshot {
+    pub fn from_rope(rope: &RopeArgs) -> Self {
+        Self {
+            max_leverage: rope.max_leverage,
+            daily_loss_limit_usd_cents: rope.daily_loss_limit_usd_cents,
+            markets_allowlist: rope.markets_allowlist.clone(),
+        }
+    }
+}
+
+/// On-chain mirror of the SPEC-BE §4 `policy` entity (PROGRAM-SPEC §4).
+#[account]
+pub struct Policy {
+    /// The wallet `authority` of the trader account; the only key that transitions
+    /// policy state (S-6).
+    pub owner_wallet: Pubkey,
+    /// Seat the trader account's `position_authority` holds.
+    pub delegate_state: DelegateState,
+    /// Post-fill leverage cap.
+    pub max_leverage: u16,
+    /// Per-market notional cap, bp of equity.
+    pub max_notional_per_market_bp: u32,
+    /// Total notional cap, bp of equity.
+    pub max_notional_total_bp: u32,
+    /// USD cents, frozen at arm time; the rope displays USD.
+    pub daily_loss_limit_usd_cents: u64,
+    /// Bounds `order`, `reduce_only_close`, `trip_close`.
+    pub max_slippage_bp: u16,
+    /// O-3 default: auto-close starts off and only `set_auto_close` flips it.
+    pub auto_close_enabled: bool,
+    /// SPEC-BE §4 closed enum, starts `armed`.
+    pub trip_state: TripState,
+    /// `MAX_MARKETS`-bounded allowlist with its live length.
+    pub markets_allowlist: [Pubkey; MAX_MARKETS],
+    pub markets_allowlist_len: u8,
+    /// `MAX_AGENTS`-bounded allowlist with its live length.
+    pub agents_allowlist: [Pubkey; MAX_AGENTS],
+    pub agents_allowlist_len: u8,
+    /// Latest pre-midnight snapshot (S-11, ADR-5); unset until one exists.
+    pub baseline: Option<Snapshot>,
+    /// Newest snapshot; becomes the baseline at the UTC-midnight crossing.
+    pub latest_snapshot: Option<Snapshot>,
+    /// Last transition slot.
+    pub updated_slot: u64,
+    /// Arm-time slot (SPEC-BE §4 `created_slot`).
+    pub created_slot: u64,
+    /// Program constants frozen at arm time (PROGRAM-SPEC §3.1).
+    pub tripwire_stale_slots: u64,
+    pub tripwire_divergence_bp: u32,
+    /// Policy + authority bumps (§4).
+    pub bumps: [u8; 2],
+}
+
+impl Policy {
+    /// Manual space: 8-byte Anchor discriminator is added by the account format.
+    /// Fields in declaration order, borsh layout (enum variants serialize as
+    /// u32; `Option` adds a 1-byte tag; the fixed allowlists carry a length byte).
+    pub const SPACE: usize = 32
+        + 4
+        + 2
+        + 4
+        + 4
+        + 8
+        + 2
+        + 1
+        + 4
+        + (32 * MAX_MARKETS)
+        + 1
+        + (32 * MAX_AGENTS)
+        + 1
+        + (1 + 24)
+        + (1 + 24)
+        + 8
+        + 8
+        + 8
+        + 4
+        + 2;
+
+    pub fn markets(&self) -> &[Pubkey] {
+        &self.markets_allowlist[..self.markets_allowlist_len as usize]
+    }
+
+    pub fn snapshot(&self) -> PolicySnapshot {
+        PolicySnapshot {
+            max_leverage: self.max_leverage,
+            daily_loss_limit_usd_cents: self.daily_loss_limit_usd_cents,
+            markets_allowlist: self.markets().to_vec(),
+        }
+    }
+}
+
+/// Rope validation per §3.2 (fired by `create_policy_and_delegate` §3.1).
+pub fn validate_rope(rope: &RopeArgs) -> Result<()> {
+    require!(
+        rope.max_leverage >= 1 && rope.max_leverage <= 20,
+        GuardianError::InvalidLimitArgs
+    );
+    require!(
+        rope.daily_loss_limit_usd_cents > 0,
+        GuardianError::InvalidLimitArgs
+    );
+    require!(
+        !rope.markets_allowlist.is_empty() && rope.markets_allowlist.len() <= MAX_MARKETS,
+        GuardianError::InvalidLimitArgs
+    );
+    Ok(())
+}
+
+/// Writes `rope` plus the §3.1 program defaults onto a freshly initialized policy.
+pub fn apply_rope(
+    policy: &mut Policy,
+    rope: &RopeArgs,
+    bump_policy: u8,
+    bump_authority: u8,
+    slot: u64,
+) {
+    policy.max_leverage = rope.max_leverage;
+    policy.daily_loss_limit_usd_cents = rope.daily_loss_limit_usd_cents;
+    policy.max_notional_per_market_bp = DEFAULT_NOTIONAL_BP;
+    policy.max_notional_total_bp = DEFAULT_NOTIONAL_BP;
+    policy.max_slippage_bp = DEFAULT_SLIPPAGE_BP;
+    policy.markets_allowlist = [Pubkey::default(); MAX_MARKETS];
+    for (i, market) in rope.markets_allowlist.iter().enumerate() {
+        policy.markets_allowlist[i] = *market;
+    }
+    policy.markets_allowlist_len = rope.markets_allowlist.len() as u8;
+    policy.agents_allowlist = [Pubkey::default(); MAX_AGENTS];
+    policy.agents_allowlist_len = 0;
+    policy.trip_state = TripState::Armed;
+    policy.auto_close_enabled = false;
+    policy.baseline = None;
+    policy.latest_snapshot = None;
+    policy.tripwire_stale_slots = ROPE_TRIPWIRE_STALE_SLOTS;
+    policy.tripwire_divergence_bp = ROPE_TRIPWIRE_DIVERGENCE_BP;
+    policy.bumps = [bump_policy, bump_authority];
+    policy.updated_slot = slot;
+    policy.created_slot = slot;
+}

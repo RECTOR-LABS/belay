@@ -6,22 +6,25 @@
 // SUCCESSFUL transaction — no CPI, `Refusal` event emitted, no `OrderSettled`.
 // Aborts (`#[error_code]`) are misuse only; `expectAbort` asserts failure instead.
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PublicKey } from "@solana/web3.js";
+import { Keypair, PublicKey } from "@solana/web3.js";
 import {
   addSignersToTransactionMessage,
   appendTransactionMessageInstructions,
   createTransactionMessage,
+  createKeyPairSignerFromBytes,
   generateKeyPairSigner,
   getSignatureFromTransaction,
   pipe,
   setTransactionMessageFeePayerSigner,
   signTransactionMessageWithSigners,
 } from "@solana/kit";
-import { BorshCoder } from "@coral-xyz/anchor";
+import { BorshCoder, BN } from "@coral-xyz/anchor";
+import { buildRegisterTraderIx } from "@ellipsis-labs/rise";
 import { LiteSVM } from "litesvm";
 
 export const GUARDIAN_PROGRAM_ID = "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu";
@@ -52,6 +55,40 @@ export const REFUSAL_REASONS = [
 // SOL-PERP market on the default-localnet fixture (allowlist demo rope, one market).
 export const SOL_PERP_MARKET = "CByKdU5zCv8Z6Wf99nv7AbfXiLk1fCptyhAkq7cTJgAD";
 
+// Phoenix fixed program addresses (phoenix-rise-ix constants.rs, mainnet pins).
+export const SPL_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const PHOENIX_LOG_AUTHORITY = "GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS";
+export const PHOENIX_GLOBAL_CONFIGURATION = "2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ";
+
+// Phoenix trader-account header (phoenix-rise-accounts TraderHeader, repr(C)):
+// discriminant u64 | sequence (u64, u64) | key [u8;32] | authority [u8;32] |
+// trader_state 16 | padding 8 | max_positions u32 | preference_bits u32 |
+// position_authority [u8;32].
+const TRADER_AUTHORITY_OFFSET = 56;
+const TRADER_POSITION_AUTHORITY_OFFSET = 120;
+
+function bytes32(address) {
+  return publicKey(address).toBytes();
+}
+
+// Reads the two seat fields straight out of the trader account bytes.
+export function traderSeats(svm, traderAccountAddress) {
+  const account = svm.getAccount(publicKey(traderAccountAddress).toBase58());
+  const data = account.data;
+  return {
+    authority: bytes32(data.subarray(TRADER_AUTHORITY_OFFSET, TRADER_AUTHORITY_OFFSET + 32)),
+    positionAuthority: bytes32(data.subarray(TRADER_POSITION_AUTHORITY_OFFSET, TRADER_POSITION_AUTHORITY_OFFSET + 32)),
+  };
+}
+
+// Trader subaccount PDA: seeds ["trader", authority, pda_index, subaccount_index].
+export function traderAccountPda(ownerAddress, traderPdaIndex = 0, subaccountIndex = 0) {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("trader"), bytes32(ownerAddress), Buffer.from([traderPdaIndex]), Buffer.from([subaccountIndex])],
+    publicKey(PHOENIX_PROGRAM_ID),
+  )[0].toBase58();
+}
+
 // Standard demo rope (brief): 5x max leverage, SOL-PERP allowlist,
 // daily loss limit $500.00 in cents, auto-close off (O-3 default on-chain).
 export const DEMO_ROPE = Object.freeze({
@@ -63,6 +100,8 @@ export const DEMO_ROPE = Object.freeze({
 function eventId(name) {
   return createHash("sha256").update(`event:${name}`).digest().subarray(0, 8);
 }
+
+const EMBER_PROGRAM = "EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy";
 
 function publicKey(address) {
   return address instanceof PublicKey ? address : new PublicKey(address);
@@ -76,7 +115,134 @@ export function authorityPda(ownerAddress) {
   return PublicKey.findProgramAddressSync(["authority", publicKey(ownerAddress).toBytes()], publicKey(GUARDIAN_PROGRAM_ID))[0].toBase58();
 }
 
-// --- fixture ----------------------------------------------------------------
+const FIXTURE_JSON = JSON.parse(
+  readFileSync(
+    path.join(
+      path.dirname(createRequire(import.meta.url).resolve("@ellipsis-labs/rise/package.json")),
+      "test-fixtures",
+      "default-localnet.json",
+    ),
+    "utf8",
+  ),
+);
+
+// Deterministic fixture signer: ed25519 from sha256("<baseSeed>-<seed>").
+async function fixtureSigner(seed) {
+  const seedBytes = createHash("sha256").update(`${FIXTURE_JSON.keypairBaseSeed}-${seed}`).digest();
+  const legacy = Keypair.fromSeed(seedBytes);
+  return await createKeyPairSignerFromBytes(legacy.secretKey);
+}
+
+function kitInstruction(ix) {
+  return {
+    programAddress: ix.programId,
+    accounts: ix.accounts.map((a) => ({
+      address: a.pubkey,
+      role: (a.isSigner ? 2 : 0) | (a.isWritable ? 1 : 0),
+    })),
+    data: Buffer.from(ix.dataBase64, "base64"),
+  };
+}
+
+// Replays the fixture's deterministic setup transactions (global configuration,
+// markets, oracle prices, seeded traders) into LiteSVM so Phoenix instructions
+// have their real account state to work against.
+// The setup transactions assume the Phoenix collateral mint already exists —
+// on the Rust runner it is minted by the Ember init we skip, so we mint it
+// here (create + InitializeMint2, mint authority = payer, 6 decimals).
+async function seedCollateralMint(svm, signerFor) {
+  const collateral = FIXTURE_JSON.mints.find((m) => m.name === "phoenixCollateral");
+  const payer = await signerFor("payer");
+  const mint = await signerFor(collateral.seed);
+  const mintAddress = new PublicKey(mint.address);
+  const mintLen = 82n;
+  const lamports = svm.minimumBalanceForRentExemption(mintLen);
+  const createData = Buffer.alloc(52);
+  createData.writeBigUInt64LE(lamports, 4);
+  createData.writeBigUInt64LE(mintLen, 12);
+  createData.set(new PublicKey(SPL_TOKEN_PROGRAM).toBytes(), 20);
+  const create = {
+    programAddress: "11111111111111111111111111111111",
+    accounts: [
+      { address: payer.address, role: 3 },
+      { address: mint.address, role: 3 },
+    ],
+    data: createData,
+  };
+  const initializeData = Buffer.alloc(2 + 32 + 1);
+  initializeData[0] = 20; // SPL InitializeMint2
+  initializeData[1] = collateral.decimals;
+  initializeData.set(new PublicKey(payer.address).toBytes(), 2);
+  initializeData[34] = 0; // no freeze authority
+  const initialize = {
+    programAddress: SPL_TOKEN_PROGRAM,
+    accounts: [{ address: mint.address, role: 1 }],
+    data: initializeData,
+  };
+  const receipt = await sendTx(svm, [create, initialize], [payer, mint]);
+  if (!receipt.ok) {
+    throw new Error(`fixture collateral mint failed: ${receipt.errName}\n${receipt.logs.join("\n")}`);
+  }
+}
+
+function cap(name) {
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+async function runFixtureSetup(svm) {
+  const signersBySeed = new Map();
+  const signerFor = async (seed) => {
+    if (!signersBySeed.has(seed)) {
+      signersBySeed.set(seed, await fixtureSigner(seed));
+    }
+    return signersBySeed.get(seed);
+  };
+  for (const signer of FIXTURE_JSON.signers) {
+    if (signer.initialLamports > 0) {
+      svm.airdrop((await signerFor(signer.seed)).address, BigInt(signer.initialLamports));
+    }
+  }
+  await seedCollateralMint(svm, signerFor);
+  // Instructions one transaction each: the fixture's transactions mix programs
+  // this harness does not load (Ember is skipped below), and the real runner
+  // applies them stepwise. Ember's role — minting the Phoenix collateral into
+  // the actor token accounts — is replaced by direct MintTo, so the deposits
+  // that follow have balance to pull from.
+  const collateralMint = FIXTURE_JSON.mints.find((m) => m.name === "phoenixCollateral").pubkey;
+  for (const setup of FIXTURE_JSON.setupTransactions) {
+    const txSigners = [];
+    for (const seed of setup.signerSeeds) {
+      txSigners.push(await signerFor(seed));
+    }
+    const actor = FIXTURE_JSON.actors.find((a) => setup.name === `seed${cap(a.name)}Collateral`);
+    for (const ix of setup.instructions) {
+      if (ix.programId === EMBER_PROGRAM) {
+        if (!actor) continue; // initializeEmber seeds the exchange we replace with direct mints
+        const mintData = Buffer.alloc(9);
+        mintData[0] = 7; // SPL MintTo
+        mintData.writeBigUInt64LE(BigInt(actor.phoenixDepositAtoms), 1);
+        const mintTo = {
+          programAddress: SPL_TOKEN_PROGRAM,
+          accounts: [
+            { address: collateralMint, role: 1 },
+            { address: actor.phoenixTokenAccount, role: 1 },
+            { address: (await signerFor("payer")).address, role: 2 },
+          ],
+          data: mintData,
+        };
+        const receipt = await sendTx(svm, [mintTo], [await signerFor("payer")]);
+        if (!receipt.ok) {
+          throw new Error(`fixture collateral mint-to failed: ${receipt.errName}\n${receipt.logs.join("\n")}`);
+        }
+        continue;
+      }
+      const receipt = await sendTx(svm, [kitInstruction(ix)], txSigners);
+      if (!receipt.ok) {
+        throw new Error(`fixture setup ${setup.name}/${ix.name} failed: ${receipt.errName}\n${receipt.logs.join("\n")}`);
+      }
+    }
+  }
+}
 
 function dumpProgram(programId, outFile) {
   if (existsSync(outFile)) return;
@@ -100,6 +266,8 @@ export async function loadFixture() {
   svm.addProgramFromFile(PHOENIX_PROGRAM_ID, path.join(binariesDir, "phoenix_eternal.so"));
   svm.addProgramFromFile(HAWKEYE_PROGRAM_ID, path.join(binariesDir, "phoenix_hawkeye.so"));
   svm.addProgramFromFile(GUARDIAN_PROGRAM_ID, guardianSo);
+
+  await runFixtureSetup(svm);
 
   const payer = await generateKeyPairSigner();
   const owner = await generateKeyPairSigner();
@@ -143,10 +311,20 @@ export async function sendTx(litesvm, instructions, signers) {
   const sig = getSignatureFromTransaction(tx);
   const result = litesvm.sendTransaction(tx);
   // Success: TransactionMetadata (logs() directly, no err). Failure: FailedTransactionMetadata (err() + meta().logs()).
+  let errName = null;
   const failed = typeof result.err === "function";
   const logs = (failed ? result.meta() : result).logs();
   const err = failed ? result.err() : null;
-  const receipt = { sig, ok: !failed, logs, errName: failed ? resolveErrorName(logs, err) : null };
+  // LiteSVM rejects a transaction whose full message byte-duplicates an earlier
+  // one on the same instance — even though the signature differs via blockhash.
+  // That failure has EMPTY logs and a bare numeric err (observed 6), which is
+  // NOT a program abort: no instruction ran. Surface it by name so callers do
+  // not mistake it for a typed program error (tests pad with a varying
+  // instruction to avoid the case).
+  if (failed && logs.length === 0 && typeof err === "number") {
+    errName = "LiteSvmDuplicateMessage";
+  }
+  const receipt = { sig, ok: !failed, logs, errName: failed ? (errName ?? resolveErrorName(logs, err)) : null };
   receipts.set(sig, receipt);
   return receipt;
 }
@@ -159,6 +337,11 @@ function receiptOf(txSig) {
     throw new Error(`no recorded receipt for ${txSig} — send transactions through harness sendTx`);
   }
   return receipt;
+}
+
+// A receipt's raw program logs, for event decoding in the tests.
+export function logsOf(txSig) {
+  return receiptOf(txSig).logs;
 }
 
 function resolveErrorName(logs, err) {
@@ -228,24 +411,56 @@ export function expectAbort(txSig, errorName) {
   return receipt;
 }
 
-// --- delegation path (Task 3 lands the on-chain instruction) ------------------
+// --- delegation path ---------------------------------------------------------
+
+// Registers the owner's Phoenix trader account (setup for the delegation tests):
+// trader subaccount PDA 0/0, payer == trader == owner.
+export async function registerTraderAccount(fixture, owner) {
+  const traderAccount = traderAccountPda(owner.address);
+  const ix = buildRegisterTraderIx({
+    payer: owner.address,
+    trader: owner.address,
+    traderAccount,
+    maxPositions: 16n,
+    traderPdaIndex: 0,
+    traderSubaccountIndex: 0,
+  });
+  const rec = await sendTx(fixture.litesvm, [ix], [owner]);
+  if (!rec.ok) {
+    throw new Error(`register_trader failed: ${rec.errName}`);
+  }
+  return traderAccount;
+}
 
 // Calls `create_policy_and_delegate` with the demo rope (opts.rope overrides fields).
-// Returns the derived PDAs plus the rope sent. Requires the IDL instruction; until
-// Task 3 regenerates it this throws — its test is the plan-mandated skip.
+// Returns the derived PDAs plus the rope sent. The owner must either be the
+// fixture owner or come with `opts.ownerSigner` — a mismatch without a signer
+// would silently drop the owner signature, so it throws instead.
 export async function delegateAndArm(opts = {}) {
   const { litesvm, payer, owner } = opts.fixture ?? (await defaultEnv());
   const rope = { ...DEMO_ROPE, ...opts.rope };
   const ownerAddress = opts.owner ?? owner.address;
+  const ownerSigner = opts.ownerSigner ?? (ownerAddress === owner.address ? owner : null);
+  if (!ownerSigner) {
+    throw new Error("delegateAndArm needs opts.ownerSigner when opts.owner is not the fixture owner");
+  }
   const policy = policyPda(ownerAddress);
   const authority = authorityPda(ownerAddress);
-  const traderAccount = opts.traderAccount ?? null;
+  const traderAccount = opts.traderAccount;
   if (!traderAccount) {
-    throw new Error("delegateAndArm needs opts.traderAccount — the Phoenix trader account from the fixture setup");
+    throw new Error("delegateAndArm needs opts.traderAccount — register one with registerTraderAccount");
   }
 
   const idl = JSON.parse(readFileSync(idlPath, "utf8"));
-  const data = new BorshCoder(idl).instruction.encode("create_policy_and_delegate", { rope });
+  // The Anchor coder needs BN for u64 fields; keep the returned rope plain.
+  const coder = new BorshCoder(idl);
+  const data = coder.instruction.encode("create_policy_and_delegate", {
+    rope: {
+      ...rope,
+      daily_loss_limit_usd_cents: new BN(rope.daily_loss_limit_usd_cents),
+      markets_allowlist: rope.markets_allowlist.map((k) => publicKey(k)),
+    },
+  });
 
   const rec = await sendTx(
     litesvm,
@@ -253,21 +468,86 @@ export async function delegateAndArm(opts = {}) {
       {
         programAddress: GUARDIAN_PROGRAM_ID,
         accounts: [
-          { address: ownerAddress, role: 3 }, // signer + writable
-          { address: policy, role: 1 }, // writable
+          { address: ownerAddress, role: 3 }, // signer + writable (payer)
+          { address: policy, role: 1 }, // writable (created here)
           { address: authority, role: 0 },
-          { address: traderAccount, role: 1 },
+          { address: traderAccount, role: 1 }, // writable (Phoenix mutates it)
           { address: PHOENIX_PROGRAM_ID, role: 0 },
+          { address: PHOENIX_LOG_AUTHORITY, role: 0 },
+          { address: PHOENIX_GLOBAL_CONFIGURATION, role: 0 },
           { address: "11111111111111111111111111111111", role: 0 }, // system
         ],
         data,
       },
     ],
-    [payer, opts.ownerSigner ?? (ownerAddress === owner.address ? owner : null)].filter(Boolean),
+    [payer, ownerSigner],
   );
   if (!rec.ok) {
-    throw new Error(`create_policy_and_delegate failed: ${rec.errName}`);
+    const err = new Error(`create_policy_and_delegate failed: ${rec.errName}`);
+    err.sig = rec.sig;
+    throw err;
   }
   return { policyPda: policy, authorityPda: authority, rope, txSig: rec.sig };
+}
+
+// Revokes the delegation (G-4). Owner-signing rules mirror delegateAndArm.
+export async function revokeDelegation(opts = {}) {
+  const { litesvm, payer, owner } = opts.fixture ?? (await defaultEnv());
+  const ownerAddress = opts.owner ?? owner.address;
+  const ownerSigner = opts.ownerSigner ?? (ownerAddress === owner.address ? owner : null);
+  if (!ownerSigner) {
+    throw new Error("revokeDelegation needs opts.ownerSigner when opts.owner is not the fixture owner");
+  }
+  const policy = policyPda(ownerAddress);
+  const authority = authorityPda(ownerAddress);
+  const traderAccount = opts.traderAccount;
+  if (!traderAccount) {
+    throw new Error("revokeDelegation needs opts.traderAccount");
+  }
+
+  const idl = JSON.parse(readFileSync(idlPath, "utf8"));
+  const data = new BorshCoder(idl).instruction.encode("revoke_delegation", {});
+
+  const instructions = [
+    {
+      programAddress: GUARDIAN_PROGRAM_ID,
+      accounts: [
+        { address: ownerAddress, role: 3 },
+        { address: policy, role: 1 },
+        { address: authority, role: 0 },
+        { address: traderAccount, role: 1 },
+        { address: PHOENIX_PROGRAM_ID, role: 0 },
+        { address: PHOENIX_LOG_AUTHORITY, role: 0 },
+        { address: PHOENIX_GLOBAL_CONFIGURATION, role: 0 },
+      ],
+      data,
+    },
+  ];
+  if (opts.extraInstruction) {
+    instructions.push(opts.extraInstruction);
+  }
+  const rec = await sendTx(
+    litesvm,
+    instructions,
+    [payer, ownerSigner],
+  );
+  if (!rec.ok) {
+    const err = new Error(`revoke_delegation failed: ${rec.errName}`);
+    err.sig = rec.sig;
+    throw err;
+  }
+  return { policyPda: policy, authorityPda: authority, txSig: rec.sig };
+}
+
+// Decodes every guardian event in a receipt's logs through the IDL event coder.
+export function decodedEvents(idl, logs) {
+  const coder = new BorshCoder(idl);
+  const events = [];
+  for (const line of logs) {
+    if (!line.startsWith("Program data: ")) continue;
+    const event = coder.events.decode(line.slice("Program data: ".length));
+    if (event) events.push(event);
+  }
+  return events;
 }
 

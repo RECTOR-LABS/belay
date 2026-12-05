@@ -22,6 +22,27 @@ custom-panic = []
 [dependencies]
 anchor-lang = "=1.0.2"
 phoenix-rise = { version = "0.17.0", default-features = false, features = ["cpi"] }
+# The instruction-side Pubkey major (anchor's Instruction/AccountMeta and
+# phoenix-rise-ix both resolve this); kept explicit so the byte-level
+# conversion against anchor's prelude Pubkey (solana-pubkey 3.0) stays visible.
+solana-pubkey = "=4.4.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+[dev-dependencies]
+# Kept as dev-deps only so resolution stays on the exact 1.0.2 proc-macro set
+# anchor-lang 1.0.2 shipped with: its semver-compatible 1.2.x attribute crates
+# emit `init` codegen referencing `system_program::create_account_allow_prefund`,
+# which anchor-lang 1.0.2 predates. Dev-deps unify the lockfile without putting
+# anchor-syn on the SBF build graph (anchor-lang itself stays "=1.0.2").
+anchor-syn = "=1.0.2"
+anchor-attribute-access-control = "=1.0.2"
+anchor-attribute-account = "=1.0.2"
+anchor-attribute-constant = "=1.0.2"
+anchor-attribute-error = "=1.0.2"
+anchor-attribute-event = "=1.0.2"
+anchor-attribute-program = "=1.0.2"
+anchor-derive-accounts = "=1.0.2"
+anchor-derive-serde = "=1.0.2"
+anchor-derive-space = "=1.0.2"
