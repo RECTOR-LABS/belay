@@ -48,6 +48,8 @@ slot are published in the UI status line once deployed.
 | @ellipsis-labs/rise | 0.13.0 (npm) | Client-side typed SDK + ships the byte-identical `test-fixtures/default-localnet.json` |
 | litesvm | ^1.6.3 (npm) | Test VM; real Phoenix binaries dumped from mainnet RPC into `.cache/binaries/` (gitignored, cached) |
 | @solana/web3.js | ^1.98.4 (npm) | Test harness base |
+| @solana/kit | 8.6.0 (npm, exact) | v0 transaction build/sign against litesvm 1.6.3 (kit-based API) |
+| @coral-xyz/anchor | 0.32.1 (npm, exact) | TS client line, pinned exact per the anchor-line ruling; `BorshCoder` over the generated IDL. Note: anchor-cli is 1.0.2 while the latest npm `@coral-xyz/anchor` is 0.32.1 — the TS coder consumes the generated IDL JSON, which is the contract that carries version skew |
 | Test runner | `node:test` | Native runner over Node 26 TS stripping — no mocha/ts-mocha/chai needed |
 
 ## Fixture / venue pins (from `default-localnet.json`, schemaVersion 1)

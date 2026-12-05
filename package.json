@@ -7,7 +7,9 @@
     "test": "node --test tests/"
   },
   "devDependencies": {
+    "@coral-xyz/anchor": "0.32.1",
     "@ellipsis-labs/rise": "0.13.0",
+    "@solana/kit": "8.6.0",
     "@solana/web3.js": "^1.98.4",
     "litesvm": "^1.6.3"
   }
