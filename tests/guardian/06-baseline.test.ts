@@ -70,6 +70,8 @@ const T_POST = MIDNIGHT + 600n;
 // is 60 minutes; exactly 3600s still passes, per SPEC-BE §6 D-1 "≤ 60 min").
 const MIN_59 = T_PRE + 3540n;
 const MIN_61 = T_PRE + 3660n;
+// 14:00 UTC — mid-day, far outside the overnight freshness guard.
+const MID_DAY = MIDNIGHT + 50_400n;
 
 // The fixture's deterministic "payer" — the collateral mint authority (same
 // derivation as harness fixtureSigner).
@@ -419,6 +421,32 @@ test("overnight_move_measured_from_last_snapshot — D measured from the pre-mid
   // input) is the only venue touch in the refusal transaction.
   const phoenixLogs = logsOf(sig).filter((line) => line.includes(PHOENIX_PROGRAM_ID));
   deepStrictEqual(phoenixLogs, []);
+});
+
+test("midday_order_passes_with_overnight_baseline — freshness is the overnight guard, not an all-day re-check", async () => {
+  const fixture = await armedAndFunded();
+  // The §3.14 promotion: the 23:30 pre-midnight snapshot becomes the
+  // baseline at the UTC-midnight crossing.
+  setClock(fixture, T_PRE);
+  await sendSnapshotEquity(fixture, fixture.stranger);
+  setClock(fixture, T_POST);
+  await sendSnapshotEquity(fixture, fixture.stranger);
+  const baseline = readBaseline(fixture);
+  strictEqual(baseline.takenAt, Number(T_PRE));
+
+  // Mid-day (14:00 UTC): the promoted baseline is ~14.5 hours old — far
+  // outside the 60-minute window — but freshness is the OVERNIGHT guard,
+  // enforced only inside the first hour of the UTC day. The promoted
+  // baseline serves the whole day, so the risk-increasing order proceeds
+  // and fills. Under the old all-day re-check this refused StaleBaseline.
+  setClock(fixture, MID_DAY);
+  const sig = await orderTx(fixture, fixture.owner, { ...BUY_RISK_INCREASING, notional_usd_cents: 100_000 });
+  const events = parseGuardianEvents(logsOf(sig));
+  deepStrictEqual(events.refusalReasons, []);
+  strictEqual(events.orderSettled, true);
+  const settled = decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled");
+  strictEqual(settled.length, 1);
+  strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
 });
 
 test("keeper_writer_tag_recorded — permissionless write tags keeper; the owner's write tags owner", async () => {

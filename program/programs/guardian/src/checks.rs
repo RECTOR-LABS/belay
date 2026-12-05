@@ -125,36 +125,44 @@ pub fn ensure_delegation(trader_account: &UncheckedAccount, authority_pda: &Pubk
     Ok(())
 }
 
-/// S-11 freshness window (§3.9 row 4; SPEC-BE §6 D-1 default): the newest
+/// S-11 freshness window (§3.9 row 4; SPEC-BE §6 D-1 default): the promoted
 /// pre-midnight snapshot must be at most 60 minutes old. Exactly 3600s still
-/// passes — the spec refuses when it is *older than* 60 minutes.
+/// passes — the spec refuses when it is *older than* 60 minutes. Scoped by
+/// the 2026-12-05 controller ruling to the OVERNIGHT GUARD only (below).
 const BASELINE_MAX_AGE_SECS: i64 = 3_600;
 
 /// §3.9 check 4 (S-11): the baseline is a valid day anchor — the newest
-/// PRE-midnight snapshot, at most 60 minutes old. Fail-closed (D-1): no
-/// snapshot at all, a post-midnight snapshot sitting in the baseline slot, or
-/// one older than the window all read `StaleBaseline`. Risk-increasing orders
-/// only — reduce-only paths skip this check entirely (SPEC-BE §5.0) and stay
-/// available while stale.
+/// PRE-midnight snapshot. Fail-closed (D-1): no snapshot at all, or a
+/// post-midnight snapshot sitting in the baseline slot, reads
+/// `StaleBaseline`. Risk-increasing orders only — reduce-only paths skip
+/// this check entirely (SPEC-BE §5.0) and stay available while stale.
 ///
-/// Baseline validity is checked BEFORE any daily-loss comparison (§5.5 step
-/// 4): without a valid baseline `D` is undefined.
+/// Freshness is the OVERNIGHT GUARD (controller ruling 2026-12-05, per
+/// SPEC-BE §5.4's known-answer rows over the Global-Constraints one-liner):
+/// the 60-minute leg applies only inside the first hour of the UTC day,
+/// while the promoted pre-midnight snapshot must still be recent. After that
+/// hour the promoted baseline serves the whole day — intra-day snapshots are
+/// post-midnight and never promote (`record_snapshot`), so re-applying
+/// freshness here would refuse every risk-increasing order until the next
+/// midnight crossing. Baseline validity still precedes any daily-loss
+/// comparison (§5.5 step 4): without a valid baseline `D` is undefined.
 pub fn ensure_baseline(policy: &Policy, clock: &Clock) -> Result<()> {
     let baseline = policy
         .baseline
         .as_ref()
         .ok_or(GuardianError::StaleBaseline)?;
+    let now = clock.unix_timestamp;
+    let day_start = utc_day_start(now);
     // A post-midnight snapshot is NEVER the baseline (Global Constraints);
     // the §3.14 promotion rule keeps this slot pre-midnight — enforce it here
     // against any future writer, too.
-    require!(
-        baseline.taken_at < utc_day_start(clock.unix_timestamp),
-        GuardianError::StaleBaseline
-    );
-    require!(
-        clock.unix_timestamp.saturating_sub(baseline.taken_at) <= BASELINE_MAX_AGE_SECS,
-        GuardianError::StaleBaseline
-    );
+    require!(baseline.taken_at < day_start, GuardianError::StaleBaseline);
+    if now - day_start <= BASELINE_MAX_AGE_SECS {
+        require!(
+            now.saturating_sub(baseline.taken_at) <= BASELINE_MAX_AGE_SECS,
+            GuardianError::StaleBaseline
+        );
+    }
     Ok(())
 }
 
