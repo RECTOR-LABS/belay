@@ -94,8 +94,11 @@ function readControl() {
   }
 }
 function writeControl(patch) {
+  // control.sh owns `state`; the pusher writes telemetry only. Per-process tmp
+  // name so concurrent writers (pusher + control.sh) never rename over each
+  // other's file.
   const next = { ...readControl(), ...patch, pid: process.pid };
-  const tmp = controlFile + ".tmp";
+  const tmp = `${controlFile}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(next, null, 2));
   renameSync(tmp, controlFile);
 }
@@ -149,7 +152,8 @@ process.on("SIGTERM", () => process.exit(0));
 process.on("SIGINT", () => process.exit(0));
 
 console.log(`oracle pusher ${oracle.publicKey.toBase58()} → ${rpcUrl} (control ${controlFile})`);
-writeControl({ state: readControl().state ?? "running", oracle: oracle.publicKey.toBase58(), started_at: new Date().toISOString() });
+// Telemetry only at startup: `state` belongs to control.sh (sole writer).
+writeControl({ oracle: oracle.publicKey.toBase58(), started_at: new Date().toISOString() });
 
 while (true) {
   const control = readControl();
@@ -161,8 +165,9 @@ while (true) {
     await publishOnce();
     const slot = await readPublishSlot();
     consecutiveFailures = 0;
+    // control.sh is the SOLE writer of `state` — the pusher writes telemetry
+    // only, so a stop that lands mid-publish always sticks (G-7 stop leg).
     writeControl({
-      state: "running",
       last_published_slot: slot === null ? null : slot.toString(),
       last_publish_at: new Date().toISOString(),
     });
@@ -170,7 +175,7 @@ while (true) {
     consecutiveFailures += 1;
     // One line per failure on stderr; keep the control file honest (no slot bump).
     console.error(`publish failed (${consecutiveFailures} consecutive): ${String(e.message || e).slice(0, 200)}`);
-    writeControl({ state: "running", last_error: String(e.message || e).slice(0, 200), last_error_at: new Date().toISOString() });
+    writeControl({ last_error: String(e.message || e).slice(0, 200), last_error_at: new Date().toISOString() });
     // Back off so a broken fork does not burn the fee payer.
     await delay(Math.min(intervalMs * 2 ** Math.min(consecutiveFailures, 4), 16000));
     continue;

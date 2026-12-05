@@ -27,7 +27,7 @@ write_state() {
     try { c = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
     c.state = state;
     c.state_changed_at = new Date().toISOString();
-    const tmp = file + ".tmp";
+    const tmp = file + "." + process.pid + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify(c, null, 2));
     fs.renameSync(tmp, file);
   ' "$CONTROL_FILE" "$1"
@@ -55,7 +55,7 @@ case "${1:-}" in
     echo "state: ${state:-unset}"
     echo "pid: $pid_state"
     echo "last_published_slot: ${slot:-none}"
-    [ -n "$slot" ] && echo "last_publish_at: $(read_field last_publish_at)"
+    if [ -n "$slot" ]; then echo "last_publish_at: $(read_field last_publish_at)"; fi
     ;;
   *)
     echo "usage: control.sh stop | resume | status" >&2

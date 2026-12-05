@@ -1,34 +1,35 @@
 // Oracle pusher provisioning for the lab fork (Task 13, G-7 instrument).
 //
-// MEASURED (2026-12-05, live fork + mainnet): the fork's oracle surface is the
-// Phoenix perp asset map; fresh prices + publish slots are written via
+// MEASURED (2026-12-05/06, live fork + mainnet): the fork's oracle surface is
+// the Phoenix perp asset map; fresh prices + publish slots are written via
 // updateOraclePricesWithOrdering (disc a4000efa3ac61918) signed by an oracle
-// registered in the map's per-entry oracle_data. Production's five oracle
-// signers hold PermissionAccounts derived as PDA(["permission", parent, signer])
-// with the oracle bit (permission bits = 1, actions = -1). Their parent
-// (8wTcJdg4…) and their ed25519 keys are unheld, so the cloned fork cannot
-// accept updates from any key we hold. The lab answer (rulings §C Task 12,
-// parent-authorized): the fork re-creates its OWN oracle permission from an
-// operator-held keypair, parented by the cloned exchange root GPgADQ… (the
-// parent is only a PDA seed + account field; no root signature is needed for a
-// genesis account override), and overrides two accounts at validator genesis
-// via `--account` (silently ignored unless the ledger is fresh — wipe first):
+// registered in the map's per-entry oracle_data and holding a
+// PermissionAccount PDA(["permission", parent, signer]) whose PARENT must equal
+// GlobalConfiguration.currentAuthorities.oracleAuthority — the program compares
+// the permission account's authority against that config field (decoded with
+// @ellipsis-labs/rise decodeGlobalConfiguration; AuthoritySet order: root@40,
+// risk@72, market@104, oracle@136). Production's oracleAuthority is
+// Ellipsis-held (8wTcJdg4…), so provisioning re-points it at the OPERATOR
+// ORACLE KEY and parents the permission at the same operator key — every key
+// in the chain is operator-held. The guardian rides in at genesis from its
+// SBPFv3 build with the PINNED guardian keypair (~/Documents/secret/belay/
+// belay-guardian-keypair.json) as upgrade authority, matching DEPLOY.md.
 //
-//   1. the oracle permission account  PDA(["permission", GPgADQ, <oracle>])
-//   2. the perp asset map, with SOL's oracle slot 0 re-pointed to the operator
-//      key (and the four dead production oracle slots zeroed — the entry's
-//      min_oracle_responses is already 1, measured)
-//
-// Everything this script writes lives OUTSIDE the repo: the keypair in the
-// per-repo secret store (~/Documents/secret/belay/), the genesis account JSONs
-// under ~/.local/share/belay-fork/accounts/. It touches the running fork only
-// by READING its cloned map when FORK_MAINNET_RPC_URL is unset.
+// The lab answer (rulings §C Task 12, parent-authorized): the fork re-creates
+// its OWN oracle surface from operator-held keys; two accounts are patched
+// in place (global configuration, perp asset map) among the TWELVE genesis
+// account overrides written OUTSIDE the repo —
+// the keypair in the per-repo secret store (~/Documents/secret/belay/), the
+// genesis account JSONs (permission, global configuration, perp asset map,
+// 3× program + programdata pairs, guardian program + programdata) under
+// ~/.local/share/belay-fork/accounts/. It touches the running fork only by
+// READING its cloned accounts when FORK_MAINNET_RPC_URL is unset.
 //
 // Usage:  node --experimental-strip-types infra/fork/pyth-pusher/provision.ts
 // Env:    ORACLE_PUSHER_KEYPAIR (keypair path; default secret-store path)
-//         FORK_MAINNET_RPC_URL  (clone source for the map bytes; else the
+//         FORK_MAINNET_RPC_URL  (clone source for the account bytes; else the
 //         running fork at FORK_RPC_URL, default http://127.0.0.1:8899)
-// Output: the two genesis account files + the exact --account lines for boot.
+// Output: the genesis account files + the exact boot lines (README "Start").
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -114,8 +115,8 @@ function loadOrCreateOracleKeypair() {
   }
   const kp = Keypair.generate();
   mkdirSync(path.dirname(keypairPath), { recursive: true });
-  // solana-keygen format (64-byte secret array) so the CLI can read it too.
-  writeFileSync(keypairPath, JSON.stringify(Array.from(kp.secretKey)));
+  // solana-keygen format (64-byte secret array), owner-readable only.
+  writeFileSync(keypairPath, JSON.stringify(Array.from(kp.secretKey)), { mode: 0o600 });
   console.log(`generated oracle authority keypair: ${keypairPath}`);
   return kp;
 }
@@ -244,11 +245,26 @@ const [guardianProgramdataAddress] = PublicKey.findProgramAddressSync(
   [Buffer.from("belay-guardian-programdata"), guardianProgram.toBytes()],
   guardianProgram,
 );
+// Upgrade authority = the PINNED guardian keypair (program id 3MndzZr… itself,
+// held at ~/Documents/secret/belay/belay-guardian-keypair.json via symlink) —
+// matching program/DEPLOY.md's authority doctrine, not the oracle key.
+const guardianKeypairPath =
+  process.env.HOME + "/Documents/secret/belay/belay-guardian-keypair.json";
+const guardianAuthority = new PublicKey(
+  Keypair.fromSecretKey(
+    new Uint8Array(JSON.parse(readFileSync(guardianKeypairPath, "utf8"))),
+  ).publicKey.toBytes(),
+);
+if (guardianAuthority.toBase58() !== guardianProgram.toBase58()) {
+  throw new Error(
+    `pinned guardian keypair does not match the program id (${guardianAuthority.toBase58()} ≠ ${guardianProgram.toBase58()}) — restore the pinned keypair (program/DEPLOY.md step 1)`,
+  );
+}
 const guardianProgramdataBytes = Buffer.alloc(45 + guardianElf.length);
 guardianProgramdataBytes.writeUInt32LE(3, 0); // UpgradeableLoaderState::ProgramData
 guardianProgramdataBytes.writeBigUInt64LE(1n, 4); // deployed at fork slot 1
 guardianProgramdataBytes[12] = 1; // upgrade authority present
-guardianProgramdataBytes.set(oracleAddress.toBytes(), 13); // upgrade authority = operator
+guardianProgramdataBytes.set(guardianAuthority.toBytes(), 13); // pinned upgrade authority
 guardianProgramdataBytes.set(guardianElf, 45);
 const guardianProgramAccount = Buffer.alloc(36);
 guardianProgramAccount.writeUInt32LE(2, 0); // UpgradeableLoaderState::Program
