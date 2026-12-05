@@ -3,8 +3,17 @@
 Deploys the guardian program
 `3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu` onto the **lab fork**
 (`infra/fork/README.md`). This path never touches mainnet: the fork is a local
-Docker `solana-test-validator`; deploying, funding and airdropping there is all
-lab-local.
+native `solana-test-validator` (agave 4.4.2 — the former Docker 3.1.10 line is
+superseded, see the fork README's "Validator version supersession"); deploying,
+funding and airdropping there is all lab-local.
+
+**SUPERSEDED for the lab fork (2026-12-06):** the guardian is no longer CLI-
+deployed there — agave 4.x rejects the v0 ELF at deploy and fresh v3 deploys
+while SIMD-0189 is inactive. The guardian rides in at genesis from the
+4.4.2-toolchain `cargo-build-sbf --arch v3` build via
+`infra/fork/pyth-pusher/provision.ts` (fork README "Deploy the guardian").
+The CLI deploy steps below remain valid for any agave 2.3-era localnet and for
+the MAINNET publish decision (D-4).
 
 The MAINNET publish is decision D-4 (stretch): that goes through the Squads
 multisig and is RECTOR's call — it is NOT covered by this document.
