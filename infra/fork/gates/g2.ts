@@ -18,7 +18,7 @@ import {
   runGate,
   sendAndConfirm,
 } from "./common.ts";
-import { assertStagedPolicy, tripCloseIx } from "./trip-close.ts";
+import { assertStagedPolicy, ensureFlightStaged, tripCloseIx } from "./trip-close.ts";
 
 await runGate("G-2", async () => {
   await preflight();
@@ -27,6 +27,10 @@ await runGate("G-2", async () => {
   // oracle_price_account; assert its SOL entry feed == the operator oracle
   // key and record the configured-feed field for evidence.
   const binding = await assertOracleBinding();
+
+  // Flight CPI staging (idempotent): global:init + register_builder are
+  // fork-created and a fresh ledger has neither — see ensureFlightStaged.
+  await ensureFlightStaged(caller);
 
   const ownerEnv = process.env.GATE_OWNER || "";
   assert(ownerEnv, "GATE_OWNER unset — the timed session must stage the pre-armed policy and pass the owner wallet");

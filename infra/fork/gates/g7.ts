@@ -42,7 +42,7 @@ import {
   loadPolicy,
   assertOracleBinding,
 } from "./common.ts";
-import { assertStagedPolicy } from "./trip-close.ts";
+import { assertStagedPolicy, ensureFlightStaged } from "./trip-close.ts";
 
 function orderIx(signer, owner) {
   return new TransactionInstruction({
@@ -101,6 +101,10 @@ await runGate("G-7", async () => {
 
   // §C oracle-binding duty (trip path): same helper as g2.
   const binding = await assertOracleBinding();
+
+  // Flight CPI staging (idempotent) — see ensureFlightStaged; both legs'
+  // orders CPI through Flight's proxy wrap.
+  await ensureFlightStaged(await freshWallet(1));
 
   // STOPPED leg: freeze publish slots, then prove the tripwire fires.
   control("stop");

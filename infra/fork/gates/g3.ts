@@ -5,10 +5,10 @@
 // collateral) shows a collateral delta > 0.
 //
 // BASELINE-GATED — timed session only; assertStagedPolicy enforces the §B.1
-// staging (trip-close.ts header). If the builder trader seat is missing the
-// gate fails closed: register_trader requires the BUILDER_AUTHORITY
-// signature, which the gate does not hold — clone the production builder
-// trader account instead (see §B.1 staging contract).
+// staging (trip-close.ts header). The Flight legs (global:init, builder
+// trader seat, register_builder) are staged idempotently by
+// ensureFlightStaged — the gate holds the deterministic builder keypair (a
+// public fixture constant, not a secret).
 // Env: GATE_OWNER=<owner pubkey>.
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
@@ -29,7 +29,7 @@ import {
   sendAndConfirm,
   traderAccountPda,
 } from "./common.ts";
-import { assertStagedPolicy, tripCloseIx } from "./trip-close.ts";
+import { assertStagedPolicy, ensureFlightStaged, tripCloseIx } from "./trip-close.ts";
 
 const BUILDER_TRADER = traderAccountPda(BUILDER_AUTHORITY);
 
@@ -71,11 +71,11 @@ await runGate("G-3", async () => {
   await assertStagedPolicy(owner);
 
   const payer = await freshWallet(0.5);
-  if (!(await conn.getAccountInfo(pk(BUILDER_TRADER)))) {
-    throw new Error(
-      "builder trader seat missing — register_trader requires the BUILDER_AUTHORITY signature, which the gate does not hold; clone the production builder trader account instead",
-    );
-  }
+
+  // Flight CPI staging (idempotent) — also creates the builder trader seat
+  // and register_builder when missing (the gate holds the deterministic
+  // builder keypair, a public fixture constant, not a secret).
+  await ensureFlightStaged(payer);
 
   const before = await builderCollateralQuoteLots(payer);
   const close = await sendAndConfirm([tripCloseIx(payer.publicKey, owner)], [payer], "trip_close (g3 leg)");

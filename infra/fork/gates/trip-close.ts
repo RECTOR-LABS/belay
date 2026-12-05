@@ -2,7 +2,11 @@
 // baseline-gated gates (g2 landing, g3 fee accrual, g7 resumed leg).
 // BASELINE-GATED staging contract (timed session): see g2.ts header.
 import { strict as assert } from "node:assert";
-import { TransactionInstruction } from "@solana/web3.js";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { Keypair, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import {
   ATB,
   authorityPda,
@@ -26,6 +30,9 @@ import {
   policyPda,
   SOL_PERP_MARKET,
   SPLINE,
+  conn,
+  registerTraderIx,
+  sendAndConfirm,
   traderAccountPda,
 } from "./common.ts";
 
@@ -62,6 +69,110 @@ export function tripCloseIx(caller, owner) {
     ],
     data: encodeInstruction("trip_close", { market: pk(SOL_PERP_MARKET) }),
   });
+}
+
+function disc(name) {
+  // Flight's discriminants are sha256(<full name>)[..8] — callers pass the
+  // full anchor-style name ("global:init", "global:register_builder").
+  return createHash("sha256").update(name).digest().subarray(0, 8);
+}
+
+function u64le(n) {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64LE(BigInt(n), 0);
+  return b;
+}
+
+// The builder authority is the FIXTURE's deterministic actor (default-localnet
+// taker-0001 — the same derivation trip_close.rs's BUILDER_AUTHORITY comment
+// names), so the gate holds its keypair; it is a public test constant, not a
+// secret.
+export function builderKeypair() {
+  const FIXTURE = JSON.parse(
+    readFileSync(
+      path.join(path.dirname(createRequire(import.meta.url).resolve("@ellipsis-labs/rise/package.json")), "test-fixtures", "default-localnet.json"),
+      "utf8",
+    ),
+  );
+  const actor = FIXTURE.actors.find((a) => a.name === "taker1");
+  const kp = Keypair.fromSeed(createHash("sha256").update(`${FIXTURE.keypairBaseSeed}-${actor.seed}`).digest());
+  assert(kp.publicKey.toBase58() === BUILDER_AUTHORITY, `derived builder keypair ${kp.publicKey.toBase58()} ≠ BUILDER_AUTHORITY`);
+  return kp;
+}
+
+// Idempotent Flight staging for the §3.13 CPI legs (g2/g3/g7): the cloned
+// permission account rides in with the clone list, but flight global:init and
+// register_builder are FORK-created — a fresh ledger has neither, and every
+// landed close would abort inside the Flight CPI on a missing
+// global_state/builder_state. Runs the missing legs; fails closed with the
+// exact missing item when something it cannot create is absent.
+export async function ensureFlightStaged(payer) {
+  // The collateral-transfer permission must be the CLONED production account.
+  const permission = flightPermissionPda(EXCHANGE_ROOT);
+  assert(
+    await conn.getAccountInfo(pk(permission)),
+    `Flight collateral-transfer permission ${permission} missing — it must ride in via infra/fork/clone-accounts.sh (J1sGrEMLTyvRHjqcYTJ6jscpvN2J4hc6t9HXZW4LVZhb)`,
+  );
+
+  const staged = [];
+  const globalState = flightGlobalState();
+  if (!(await conn.getAccountInfo(pk(globalState)))) {
+    await sendAndConfirm(
+      [
+        new TransactionInstruction({
+          programId: pk(FLIGHT),
+          keys: [
+            { pubkey: pk(globalState), isSigner: false, isWritable: true },
+            { pubkey: pk(PHOENIX), isSigner: false, isWritable: false },
+            { pubkey: payer.publicKey, isSigner: true, isWritable: true },
+            { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+          ],
+          data: Buffer.concat([disc("global:init"), u64le(100)]), // 100 bps exchange-wide builder-fee cap (the LiteSVM default)
+        }),
+      ],
+      [payer],
+      "flight global:init",
+    );
+    staged.push("global:init");
+  }
+
+  const builder = builderKeypair();
+  const builderTrader = traderAccountPda(BUILDER_AUTHORITY);
+  const builderState = flightBuilderState(BUILDER_AUTHORITY);
+  if (!(await conn.getAccountInfo(pk(builderState)))) {
+    // register_builder requires the builder's Phoenix trader seat; the gate
+    // holds the builder keypair, so it can create both the seat (funded from
+    // the fork faucet — the keypair is a public test constant) and the state.
+    if (!(await conn.getAccountInfo(pk(builderTrader)))) {
+      if ((await conn.getBalance(pk(BUILDER_AUTHORITY))) === 0) {
+        const airdrop = await conn.requestAirdrop(pk(BUILDER_AUTHORITY), 2_000_000_000);
+        await conn.confirmTransaction(airdrop, "confirmed");
+        staged.push("builder wallet funded");
+      }
+      await sendAndConfirm([registerTraderIx(pk(BUILDER_AUTHORITY))], [builder], "register builder trader");
+      staged.push("builder trader seat");
+    }
+    await sendAndConfirm(
+      [
+        new TransactionInstruction({
+          programId: pk(FLIGHT),
+          keys: [
+            { pubkey: pk(globalState), isSigner: false, isWritable: false },
+            { pubkey: pk(PHOENIX), isSigner: false, isWritable: false },
+            { pubkey: pk(BUILDER_AUTHORITY), isSigner: true, isWritable: true },
+            { pubkey: pk(builderTrader), isSigner: false, isWritable: true },
+            { pubkey: pk(builderState), isSigner: false, isWritable: true },
+            { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+          ],
+          data: Buffer.concat([disc("global:register_builder"), Buffer.from([0, 0]), u64le(100)]), // builder fee 100 bps
+        }),
+      ],
+      [payer, builder],
+      "flight register_builder",
+    );
+    staged.push("register_builder");
+  }
+  return staged;
 }
 
 // The §B.1 staged-state preconditions g2/g3/g7 share, checked ON-CHAIN and
