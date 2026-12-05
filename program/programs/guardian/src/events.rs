@@ -115,6 +115,9 @@ pub struct OrderSettled {
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OrderOutcome {
     Filled,
+    /// S-4 stub honesty: the fill is not yet authenticated, so `order` returns
+    /// Unknown until Task 10's full return-data auth can confirm it.
+    Unknown,
     Refused {
         reason: RefusalReason,
         check_index: u8,

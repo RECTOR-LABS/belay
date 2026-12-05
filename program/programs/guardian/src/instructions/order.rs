@@ -60,7 +60,10 @@ pub struct Order<'info> {
     pub policy: UncheckedAccount<'info>,
 
     /// CHECK: the `["authority", owner_wallet]` PDA from the decoded policy,
-    /// verified in the handler; signs the delegated order CPI.
+    /// verified in the handler; signs the delegated order CPI, whose account
+    /// group passes it writable (the permission-account meta), so clients
+    /// must send it writable or every fill aborts.
+    #[account(mut)]
     pub authority_pda: UncheckedAccount<'info>,
 
     /// CHECK: pinned Phoenix program-owned trader account; seats read
@@ -137,34 +140,36 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
     };
 
     // Check 1 (S-1): Owner or allowlisted Agent.
-    if checks::ensure_caller(&policy, &signer).is_err() {
+    let caller = match checks::ensure_caller(&policy, &signer) {
+        Ok(kind) => kind,
+        Err(_) => {
+            return refuse(
+                RefusalReason::UnauthorizedAgent,
+                check_index::CALLER,
+                RefusalDetails::default(),
+            );
+        }
+    };
+
+    // Check 2 (§5.5 step 2): under `killed` only the OWNER's reduce-only order
+    // passes — the kill-state refusal is typed UnauthorizedAgent per §6.
+    if policy.trip_state == TripState::Killed
+        && (o.risk_class == OrderRiskClass::RiskIncreasing || caller == checks::CallerKind::Agent)
+    {
         return refuse(
             RefusalReason::UnauthorizedAgent,
-            check_index::CALLER,
+            check_index::KILL_TRIP_STATE,
             RefusalDetails::default(),
         );
     }
-
-    // Check 2: kill / trip_state, risk-increasing only (§3.9 row 2; the
-    // kill-state refusal is typed UnauthorizedAgent per §6).
-    if o.risk_class == OrderRiskClass::RiskIncreasing {
-        match policy.trip_state {
-            TripState::Killed => {
-                return refuse(
-                    RefusalReason::UnauthorizedAgent,
-                    check_index::KILL_TRIP_STATE,
-                    RefusalDetails::default(),
-                );
-            }
-            TripState::ReduceOnly => {
-                return refuse(
-                    RefusalReason::VenueTripwire,
-                    check_index::KILL_TRIP_STATE,
-                    RefusalDetails::default(),
-                );
-            }
-            TripState::Armed => {}
-        }
+    // §3.9 row 2: `reduce_only` trip state refuses risk-increasing.
+    if o.risk_class == OrderRiskClass::RiskIncreasing && policy.trip_state == TripState::ReduceOnly
+    {
+        return refuse(
+            RefusalReason::VenueTripwire,
+            check_index::KILL_TRIP_STATE,
+            RefusalDetails::default(),
+        );
     }
 
     // Check 3 (S-5): the seat is the policy's authority PDA. Misuse abort,
@@ -193,13 +198,15 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
         check_index::DAILY_LOSS,
     );
 
-    // Check 7, leg 1: market allowlist — before any venue read.
-    if checks::ensure_market(&policy, &o.market).is_err() {
+    // Check 7, leg 1: market allowlist — before any venue read. Bind the
+    // ACCOUNT actually read and CPI'd, never the caller-supplied argument.
+    let traded_market = ctx.accounts.market.key();
+    if checks::ensure_market(&policy, &traded_market).is_err() {
         return refuse(
             RefusalReason::MarketNotAllowed,
             check_index::CAPS,
             RefusalDetails {
-                market: Some(o.market),
+                market: Some(traded_market),
                 ..RefusalDetails::default()
             },
         );
@@ -287,14 +294,20 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
         }
         Err(e) => return Err(anchor_lang::error::Error::from(e)),
     };
-    let post_fill_notional_cents =
-        position_notional_cents(&position, price_qpb).saturating_add(o.notional_usd_cents);
+    // POST-fill notional: risk-increasing ADDS exposure; reduce-only LOWERS
+    // it (the venue's ReduceOnly flag clamps the fill), so de-risking trims
+    // must pass at/above the cap — never `position + order` for reduce-only.
+    let position_cents = position_notional_cents(&position, price_qpb);
+    let post_fill_notional_cents = match o.risk_class {
+        OrderRiskClass::ReduceOnly => position_cents.saturating_sub(o.notional_usd_cents),
+        OrderRiskClass::RiskIncreasing => position_cents.saturating_add(o.notional_usd_cents),
+    };
     if checks::ensure_leverage(&policy, post_fill_notional_cents, equity_cents).is_err() {
         return refuse(
             RefusalReason::LeverageCapExceeded,
             check_index::CAPS,
             RefusalDetails {
-                market: Some(o.market),
+                market: Some(traded_market),
                 notional_usd_cents: Some(post_fill_notional_cents),
                 ..RefusalDetails::default()
             },
@@ -310,13 +323,37 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
             RefusalReason::SlippageBandExceeded,
             check_index::BAND,
             RefusalDetails {
-                market: Some(o.market),
+                market: Some(traded_market),
                 expected: Some(expected_bp),
                 reference: Some(reference_bp),
                 ..RefusalDetails::default()
             },
         );
     }
+
+    // Venue-side order bound (S-3): the IOC packet always carries a price
+    // bound — Market: mark ± the rope band; Limit: the client's limit price
+    // (fills only within it; `PlaceLimitOrderDelegated` does not exist in
+    // phoenix-rise-ix 0.17, so a resting limit is NOT expressible here —
+    // recorded in the task report). PostOnly cannot be expressed by the
+    // delegated market-order packet at all: aborting is the honest landing.
+    let bound_ticks = match o.kind {
+        OrderKind::PostOnly => return err!(GuardianError::InvalidLimitArgs),
+        OrderKind::Market => match o.side {
+            OrderSide::Long => mark_price_ticks(&bbo)
+                .saturating_mul(u64::from(policy.max_slippage_bp) + 10_000)
+                .div_ceil(10_000),
+            OrderSide::Short => {
+                mark_price_ticks(&bbo).saturating_mul(10_000 - u64::from(policy.max_slippage_bp))
+                    / 10_000
+            }
+        },
+        OrderKind::Limit => limit_price_q64_to_ticks(
+            o.limit_price_q64
+                .ok_or_else(|| error!(GuardianError::InvalidLimitArgs))?,
+            &ctx.accounts.market.to_account_info(),
+        )?,
+    };
 
     // All checks passed — CPI into Phoenix through the pinned typed contexts
     // (§3.9 effect). The authority PDA signs with its stored bump.
@@ -329,6 +366,7 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
         &[tails.gti.key()],
         &[tails.atb.key()],
         &o,
+        bound_ticks,
         price_qpb,
         slot,
     )?;
@@ -357,8 +395,9 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
     )?;
 
     // S-4 stub (Task 10 hook): the pinned Phoenix id is accepted at this stub
-    // site; the full decode + return-data authentication lands in Task 10,
-    // and `Outcome::Unknown` replaces the guessed `Filled` there.
+    // site; the full decode + return-data authentication lands in Task 10.
+    // Until then the receipt is honest `unknown` — a zero-fill IOC would also
+    // land here, so a guessed `filled` is never emitted (§7).
     let (return_pid, _) = anchor_lang::solana_program::program::get_return_data()
         .ok_or_else(|| error!(GuardianError::AccountMismatch))?;
     if return_pid.as_ref() != PHOENIX_PROGRAM_ID.as_ref() {
@@ -368,7 +407,7 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
     emit!(OrderSettled {
         policy_pda: ctx.accounts.policy.key(),
         agent_key: signer,
-        market: o.market,
+        market: traded_market,
         side: match o.side {
             OrderSide::Long => Side::Long,
             OrderSide::Short => Side::Short,
@@ -378,12 +417,12 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
             OrderRiskClass::RiskIncreasing => RiskClass::RiskIncreasing,
             OrderRiskClass::ReduceOnly => RiskClass::ReduceOnly,
         },
-        outcome: Outcome::Filled,
+        outcome: Outcome::Unknown,
         refusal_reason: None,
         slot,
         landed_slot: Some(slot),
     });
-    Ok(OrderOutcome::Filled)
+    Ok(OrderOutcome::Unknown)
 }
 
 // --- policy loading ----------------------------------------------------------
@@ -653,6 +692,30 @@ fn mark_price_ticks(bbo: &ViewBboReturn) -> u64 {
     bbo.mark_price_ticks
 }
 
+/// Converts the client's `limit_price_q64` (price-bp units) into orderbook
+/// ticks: micro per base unit = bp × 100; per base lot = ÷10^decimals;
+/// ticks = ÷tick_size. Floors toward the conservative (lower) tick.
+fn limit_price_q64_to_ticks(
+    limit_bp: u64,
+    orderbook: &AccountInfo,
+) -> std::result::Result<u64, GuardianError> {
+    let data = orderbook
+        .try_borrow_data()
+        .map_err(|_| GuardianError::AccountMismatch)?;
+    if data.len() < ORDERBOOK_HEADER_MIN_LEN {
+        return Err(GuardianError::AccountMismatch);
+    }
+    let base_lots_decimals = data[ORDERBOOK_BASE_LOTS_DECIMALS_OFFSET] as i8;
+    let mut tick_bytes = [0u8; 8];
+    tick_bytes.copy_from_slice(&data[ORDERBOOK_TICK_SIZE_OFFSET..ORDERBOOK_TICK_SIZE_OFFSET + 8]);
+    let tick_size = u64::from_le_bytes(tick_bytes).max(1);
+    let scale = 10u128
+        .checked_pow(base_lots_decimals.clamp(0, 18) as u32)
+        .ok_or(GuardianError::AccountMismatch)?;
+    let ticks = (limit_bp as u128 * 100 / scale) / tick_size as u128;
+    u64::try_from(ticks).map_err(|_| GuardianError::AccountMismatch)
+}
+
 // --- Phoenix order CPI --------------------------------------------------------
 
 /// Builds the Phoenix `PlaceMarketOrderDelegated` instruction (phoenix-rise-ix
@@ -667,6 +730,7 @@ fn place_market_order_delegated_ix(
     global_trader_index: &[Pubkey],
     active_trader_buffer: &[Pubkey],
     o: &OrderArgs,
+    bound_ticks: u64,
     price_qpb: u64,
     slot: u64,
 ) -> Result<AnchorInstruction> {
@@ -687,6 +751,9 @@ fn place_market_order_delegated_ix(
             OrderSide::Long => RiseSide::Bid,
             OrderSide::Short => RiseSide::Ask,
         })
+        // S-3: the IOC packet is ALWAYS price-bounded (Market: mark ± rope
+        // band; Limit: the client limit) — never an unbounded market order.
+        .price_in_ticks(bound_ticks)
         .num_base_lots(num_base_lots)
         .min_base_lots_to_fill(0)
         .min_quote_lots_to_fill(0)

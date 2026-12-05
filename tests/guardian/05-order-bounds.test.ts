@@ -96,6 +96,7 @@ function nonceInstruction(fixture) {
 // market tails (one gti arena, one active-trader arena, spline — the layout
 // the instruction pins for this slice).
 function orderIx(fixture, signerAddress, args) {
+  const marketAccount = args.marketAccount ?? args.market;
   const ownerAddress = fixture.owner.address;
   const data = coder.instruction.encode("order", {
     o: {
@@ -114,7 +115,7 @@ function orderIx(fixture, signerAddress, args) {
       { address: policyPda(ownerAddress), role: 1 }, // policy (mut)
       { address: authorityPda(ownerAddress), role: 1 },
       { address: traderAccountPda(ownerAddress), role: 1 },
-      { address: publicKey(args.market).toBase58(), role: 1 }, // orderbook (mut)
+      { address: publicKey(marketAccount).toBase58(), role: 1 }, // orderbook (mut)
       { address: PERP_ASSET_MAP, role: 1 },
       { address: PHOENIX_LOG_AUTHORITY, role: 0 },
       { address: PHOENIX_GLOBAL_CONFIGURATION, role: 1 },
@@ -307,7 +308,9 @@ test("leverage_cap_refused_post_fill — pre-fill passes at 0.2x, post-fill 1.1x
   const first = await orderTx(fixture, fixture.owner, { ...BUY_RISK_INCREASING, notional_usd_cents: 200_000 });
   const settled = decodedEvents(idl, logsOf(first)).filter((e) => e.name === "OrderSettled");
   strictEqual(settled.length, 1);
-  strictEqual(settled[0].data.outcome.Filled !== undefined, true);
+  // §7 honesty: until Task 10's S-4 auth, the receipt is `unknown`, never a
+  // guessed `filled`.
+  strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
   strictEqual(settled[0].data.side.Long !== undefined, true);
   strictEqual(settled[0].data.risk_class.RiskIncreasing !== undefined, true);
   strictEqual(settled[0].data.market.toBase58(), SOL_PERP_MARKET);
@@ -346,6 +349,108 @@ test("not_delegated_refused — revoke FIRST, then order: misuse abort (§6)", a
     }
   });
   expectAbort(sig, "NotDelegated");
+});
+
+
+// Owner-signed transition helper (the 04 pattern): kill / add_agent.
+async function ownerTransition(fixture, name, args, accounts) {
+  const data = coder.instruction.encode(name, args);
+  const rec = await sendTx(
+    fixture.litesvm,
+    [
+      nonceInstruction(fixture),
+      { programAddress: GUARDIAN_PROGRAM_ID, accounts, data },
+    ],
+    [fixture.payer, fixture.owner],
+  );
+  if (!rec.ok) {
+    throw new Error(`${name} failed: ${rec.errName}\n${rec.logs.join("\n")}`);
+  }
+  return rec;
+}
+
+async function killPolicy(fixture) {
+  return ownerTransition(fixture, "kill", {}, [
+    { address: fixture.owner.address, role: 3 },
+    { address: policyPda(fixture.owner.address), role: 1 },
+  ]);
+}
+
+async function addAgent(fixture, agentAddress) {
+  return ownerTransition(
+    fixture,
+    "add_agent",
+    { agent_key: publicKey(agentAddress) },
+    [
+      { address: fixture.owner.address, role: 3 },
+      { address: policyPda(fixture.owner.address), role: 1 },
+    ],
+  );
+}
+
+const REDUCE_ONLY_SELL = {
+  market: SOL_PERP_MARKET,
+  side: { Short: {} },
+  risk_class: { ReduceOnly: {} },
+};
+
+test("account_not_allowlisted_refused — allowlist binds the market ACCOUNT, not the argument", async () => {
+  const fixture = await armedAndFunded();
+
+  // Argument says SOL (allowlisted); the ACCOUNT passed to the instruction is
+  // the ETH orderbook. The account is what gets read and CPI'd, so the refusal
+  // must fire on it — a CPI to a non-allowlisted orderbook must never happen.
+  const sig = await orderTx(fixture, fixture.owner, {
+    ...BUY_RISK_INCREASING,
+    market: SOL_PERP_MARKET,
+    marketAccount: ETH_ORDERBOOK,
+    notional_usd_cents: 100_000,
+  });
+  expectRefusal(sig, "MarketNotAllowed");
+  const phoenixLogs = logsOf(sig).filter((line) => line.includes(PHOENIX_PROGRAM_ID));
+  deepStrictEqual(phoenixLogs, []);
+});
+
+test("agent_reduce_only_under_killed_refused — §5.5: kill spares only the owner", async () => {
+  const fixture = await armedAndFunded({ max_leverage: 1 });
+  await addAgent(fixture, fixture.agent.address);
+  // A live position exists (the 0.2x first order), so the agent's reduce-only
+  // is refused by the GUARD, not by venue state.
+  await orderTx(fixture, fixture.owner, { ...BUY_RISK_INCREASING, notional_usd_cents: 200_000 });
+  await killPolicy(fixture);
+
+  const sig = await orderTx(fixture, fixture.agent, {
+    ...REDUCE_ONLY_SELL,
+    notional_usd_cents: 100_000,
+  });
+  expectRefusal(sig, "UnauthorizedAgent");
+});
+
+test("owner_reduce_only_under_killed_passes — reduces the position to Unknown receipt", async () => {
+  const fixture = await armedAndFunded({ max_leverage: 1 });
+  await orderTx(fixture, fixture.owner, { ...BUY_RISK_INCREASING, notional_usd_cents: 200_000 });
+  await killPolicy(fixture);
+
+  const sig = await orderTx(fixture, fixture.owner, { ...REDUCE_ONLY_SELL, notional_usd_cents: 100_000 });
+  const events = decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled");
+  strictEqual(events.length, 1);
+  strictEqual(events[0].data.outcome.Unknown !== undefined, true);
+  strictEqual(events[0].data.risk_class.ReduceOnly !== undefined, true);
+});
+
+test("reduce_only_at_cap_fill_path — de-risking trims pass the leverage cap", async () => {
+  const fixture = await armedAndFunded({ max_leverage: 1 });
+  // Open ~0.9x of exposure (within the 1x cap).
+  await orderTx(fixture, fixture.owner, { ...BUY_RISK_INCREASING, notional_usd_cents: 900_000 });
+
+  // A reduce-only trim of the SAME size: post-fill = position − order = 0.
+  // Under the old arithmetic (position + order = 1.8x) this refused with
+  // LeverageCapExceeded; the fix lets the trim through and lands `unknown`.
+  const sig = await orderTx(fixture, fixture.owner, { ...REDUCE_ONLY_SELL, notional_usd_cents: 900_000 });
+  const events = decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled");
+  strictEqual(events.length, 1);
+  strictEqual(events[0].data.outcome.Unknown !== undefined, true);
+  strictEqual(events[0].data.risk_class.ReduceOnly !== undefined, true);
 });
 
 test("every refusal transaction carries NO OrderSettled event", async () => {
