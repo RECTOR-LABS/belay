@@ -69,17 +69,17 @@
 - [ ] **Step 1: Failing tests** — `insert_is_idempotent` (same `event_id` twice → one row); `network_field_unmixes_rows` (Review Focus #5: fork row invisible to mainnet query); `page_is_slot_ordered`.
 - [ ] **Step 2: Run** — FAIL. **Step 3:** implement. **Step 4:** PASS. **Step 5:** Commit — `feat: neon schema and idempotent ledger repository (SPEC-BE §4)`.
 
-### Task 4: Phoenix venue adapter (SPEC-BE §7)
+### Task 4: Venue adapter — dual-mode behind one interface
 
 **Files:**
-- Create: `services/phoenix/adapter.ts` (WS connect, orientation checks §7.1, cache TTL table §7.2, REST resync, data-quality §7.3), `services/phoenix/fixtures/ws-transcripts.json` (recorded messages)
-- Test: `tests/be/04-adapter.test.ts` (replayed transcripts, no live calls)
+- Create: `services/venue/types.ts` (the interface both modes implement), `services/venue/phoenix-api-adapter.ts` (mainnet: Phoenix WS `traderState`/`marketStatsV2` + REST resync per SPEC-BE §7), `services/venue/fork-rpc-adapter.ts` (fork: Solana WS logs/account subscription on `FORK_RPC_URL` decoding Phoenix + Guardian program events; margin/positions via Hawkeye view reads over RPC through the Rise SDK — there is no Phoenix WS/REST on the fork), `services/venue/index.ts` (selected by `network`), `services/venue/fixtures/ws-transcripts.json` (recorded messages, both modes)
+- Test: `tests/be/04-adapter.test.ts` (replayed transcripts per mode, no live calls)
 
 **Interfaces:**
-- Produces: `adapter.subscribe(policy)` → async-iterable typed updates with `slot` + `sequenceNumber`; `adapter.resync(policy)`; freshness classification `live|delayed|stale` + `VenueReadStale` per §6.
+- Produces: `VenueAdapter` = `subscribe(policy)` → async-iterable typed updates with `slot` + `sequenceNumber`; `resync(policy)`; `marginView(policy)`; freshness classification `live|delayed|stale` + `VenueReadStale` per §6 — identical surface for both modes (Tasks 5/6/9 consume the interface, never the mode).
 
-- [ ] **Step 1: Failing tests** — `handshake_and_slots_checked` (missing `slot` parks freshness=stale + triggers resync); `sequence_gap_triggers_resync`; `ttl_cache_respected`; `stale_read_flagged_not_fabricated`.
-- [ ] **Step 2: Run** — FAIL. **Step 3:** implement. **Step 4:** PASS. **Step 5:** Commit — `feat: phoenix venue adapter with orientation and ttl controls (SPEC-BE §7)`.
+- [ ] **Step 1: Failing tests** — `handshake_and_slots_checked` (missing `slot` parks freshness=stale + triggers resync); `sequence_gap_triggers_resync`; `ttl_cache_respected`; `stale_read_flagged_not_fabricated`; `fork_adapter_decodes_guardian_refusal_events` (from logs fixture); `fork_adapter_margin_via_hawkeye_read`; `mode_selected_by_network`.
+- [ ] **Step 2: Run** — FAIL. **Step 3:** implement. **Step 4:** PASS. **Step 5:** Commit — `feat: dual-mode venue adapter (phoenix-api + fork-rpc) with orientation and ttl controls (SPEC-BE §7)`.
 
 ### Task 5: Ingest pipeline → ledger → Redis Stream
 
@@ -108,7 +108,7 @@
 ### Task 7: Transaction APIs — account, delegate, orders, policy, rescue, kill
 
 **Files:**
-- Create: `app/api/account/route.ts` (GET by authority; build POST), `app/api/delegate/build/route.ts`, `app/api/orders/build/route.ts`, `app/api/orders/submit/route.ts`, `app/api/policy/route.ts`, `app/api/rescue/route.ts`, `app/api/kill/route.ts`, `services/order-intent.ts` (canonical intent message + verify + replay window), `services/tx-submit.ts` (Helius submit + §8.2 receipt)
+- Create: `app/api/account/route.ts` (GET by authority), `app/api/account/build/route.ts` (POST — SPEC-FE §4 row 16), `app/api/delegate/build/route.ts`, `app/api/orders/build/route.ts`, `app/api/orders/submit/route.ts`, `app/api/policy/route.ts`, `app/api/rescue/route.ts`, `app/api/kill/route.ts`, `services/order-intent.ts` (canonical intent message + verify + replay window), `services/tx-submit.ts` (Helius submit + §8.2 receipt)
 - Test: `tests/be/07-txapi.test.ts` (intent signing with a test keypair; submission mocked at the RPC edge)
 
 **Interfaces:**

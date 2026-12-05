@@ -29,11 +29,11 @@
 
 The five inputs most likely to bite, each pinned by a test in its owning task:
 
-1. **Frozen oracle on a live fork** (stale `oraclePriceSlot` with everything else healthy) must refuse a risk-increasing order with typed `VenueTripwire` and flip `trip_state → reduce_only` — pinned in Task 9's `refuses_when_oracle_stale`.
-2. **A post-midnight snapshot** must never serve as the day baseline; with only a post-midnight snapshot present, `order` refuses with `StaleBaseline` — pinned in Task 8's `post_midnight_snapshot_never_baseline`.
-3. **Forged CPI return data** (return-data program id ≠ Hawkeye) must be treated as **not placed**: `BadReturnData`, no `OrderSettled`, state re-read from the trader account — pinned in Task 12's `forged_return_data_is_not_placed`.
-4. **A permissionless kill attempt** must abort with `OwnerOnly` and leave `trip_state` unchanged — pinned in Task 10's `kill_requires_owner`.
-5. **A 61-minute-old pre-midnight snapshot** must refuse risk-increasing with `StaleBaseline` while `reduce_only_close` in the same state passes — pinned in Task 8's `stale_baseline_fails_closed_but_exits_open`.
+1. **Frozen oracle on a live fork** (stale `oraclePriceSlot` with everything else healthy) must refuse a risk-increasing order with typed `VenueTripwire` and flip `trip_state → reduce_only` — pinned in Task 7's `refuses_when_oracle_stale`.
+2. **A post-midnight snapshot** must never serve as the day baseline; with only a post-midnight snapshot present, `order` refuses with `StaleBaseline` — pinned in Task 6's `post_midnight_snapshot_never_baseline`.
+3. **Forged CPI return data** (return-data program id ≠ Hawkeye) must be treated as **not placed**: `BadReturnData`, no `OrderSettled`, state re-read from the trader account — pinned in Task 10's `forged_return_data_is_not_placed`.
+4. **A permissionless kill attempt** must abort with `OwnerOnly` and leave `trip_state` unchanged — pinned in Task 4's `non_owner_kill_aborts`.
+5. **A 61-minute-old pre-midnight snapshot** must refuse risk-increasing with `StaleBaseline` while `reduce_only_close` in the same state passes — pinned in Task 6's `snapshot_59min_passes_61min_refuses`.
 
 ---
 
@@ -107,7 +107,7 @@ The five inputs most likely to bite, each pinned by a test in its owning task:
 
 - [ ] **Step 1: Failing tests** — `unauthorized_signer_refused` (`UnauthorizedAgent`, tx succeeds, `Refusal` emitted, no CPI — verify via mock: no Phoenix log in tx); `market_not_allowlisted_refused` (`MarketNotAllowed`); `exposure_cap_refused` (`ExposureCapExceeded`); `leverage_cap_refused_post_fill` (`LeverageCapExceeded` — fixture where pre-fill passes but post-fill 10× > 5× cap); `slippage_band_refused` (`SlippageBandExceeded`); `not_delegated_refused` (`NotDelegated` — revoke first, then order).
 - [ ] **Step 2: Run** — FAIL.
-- [ ] **Step 3: Implement** — `order` with the fixed check order; CPI via `phoenix-rise` typed context; S-4 decode stubbed to accept Hawkeye id (full auth in Task 11).
+- [ ] **Step 3: Implement** — `order` with the fixed check order; CPI via `phoenix-rise` typed context; S-4 decode stubbed to accept Hawkeye id (full auth in Task 10).
 - [ ] **Step 4: Run** — PASS.
 - [ ] **Step 5: Commit** — `feat: order path caller auth and rope bounds (S-1, S-3)`.
 
@@ -225,7 +225,7 @@ The five inputs most likely to bite, each pinned by a test in its owning task:
 **Interfaces:**
 - Produces: `infra/fork/gates/evidence/g{1..7}.json` — each `{gate, pass, signature?, slot?, measured?}`; consumed by Plan 2's `/api/health`-adjacent status and the submission artifacts (DESIGN §14).
 
-- [ ] **Step 1:** implement gate scripts — G-1 delegate signs in target wallets; G-2 CPI order lands (reuse Task 9's landing tx on the fork); G-3 fee accrues; G-4 revoke restores; G-5 margin-read agreement within 10 bp (program read vs Phoenix API read, both recorded); G-6 unauthenticated risk-increasing refused while allowlisted agent passes; G-7 both-ways (pusher stopped → typed `VenueTripwire` refusal tx + program log captured; resumed → G-2 order lands).
+- [ ] **Step 1:** implement gate scripts — G-1 delegate signs in target wallets; G-2 CPI order lands (reuse Task 9's landing tx on the fork); G-3 fee accrues; G-4 revoke restores; G-5 agreement within 10 bp measured per network: **fork leg = the policy's on-chain/Hawkeye read vs the SDK venue-modelled calc** (`computeTraderMarginFromInputs`, SPEC-BE §5.1 trust class venue-modelled — there is no Phoenix REST on the fork); **mainnet leg (stretch only) = vs the Phoenix API's reported margin**; G-6 unauthenticated risk-increasing refused while allowlisted agent passes; G-7 both-ways (pusher stopped → typed `VenueTripwire` refusal tx + program log captured; resumed → G-2 order lands).
 - [ ] **Step 2:** run on the fork → at least one gate FAILs on first honest run (expected; record which).
 - [ ] **Step 3:** fix the failing gate's cause (this step may loop; each fix is its own commit with the gate name).
 - [ ] **Step 4:** `run-gates.sh` → exit 0, seven evidence files written. **Step 5:** Commit — `feat: gate evidence runner G-1..G-7 on the labelled fork`.
@@ -237,5 +237,5 @@ The five inputs most likely to bite, each pinned by a test in its owning task:
 1. **Spec coverage:** FR-01–FR-17 map to Tasks 3–11 (FR-10 revoke → T3; FR-12 agreement → G-5 in T14; FR-13 events → T3/T6/T7; FR-14–15 durability/API → Plans 2–3; FR-16 storyboard → demo artifacts in Plan 2/3; FR-17 DoD → T14 evidence). Gaps deferred to sibling plans are named.
 2. **Step scan:** every step is one writable thing (test, command, implementation with pinned signatures, commit); no TBD lines.
 3. **Type consistency:** `CallerKind`, check-function signatures, event/error names match PROGRAM-SPEC §3–§6 and SPEC-BE §6 verbatim.
-4. **Review Focus:** all five pinned (T9, T6 ×2, T10, T4).
+4. **Review Focus:** all five pinned (T7, T6 ×2, T10, T4) with the exact test names of their owning tasks.
 5. **Proportion:** plan ~600 lines against 39.5k words of spec — signatures and test names, not transcripts.
