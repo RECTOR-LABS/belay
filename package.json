@@ -4,13 +4,31 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/guardian/11-known-answer.test.ts"
+    "test": "node --test tests/guardian/11-known-answer.test.ts",
+    "test:be": "node --test tests/be/",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
   },
   "devDependencies": {
     "@coral-xyz/anchor": "0.32.1",
     "@ellipsis-labs/rise": "0.13.0",
     "@solana/kit": "8.6.0",
     "@solana/web3.js": "^1.98.4",
-    "litesvm": "^1.6.3"
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "litesvm": "^1.6.3",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
+    "next": "^16.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   }
 }
