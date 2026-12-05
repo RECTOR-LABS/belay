@@ -12,18 +12,22 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Keypair, PublicKey, Transaction, ComputeBudgetProgram } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { BorshCoder } from "@coral-xyz/anchor";
 
 import {
   createTxApi,
   type TxApiDeps,
   canonicalKillMessage,
   canonicalRescueMessage,
+  canonicalPolicyMessage,
 } from "../../services/txapi.ts";
-import { orderIntentSpec, canonicalOrderIntent } from "../../services/order-intent.ts";
+import { orderIntentSpec, canonicalOrderIntent, upstashReplayCache } from "../../services/order-intent.ts";
+import { RpcUnavailable } from "../../services/tx-build.ts";
 import {
   policyPda,
   authorityPda,
   traderAccountPda,
+  guardianIdl,
   GUARDIAN_PROGRAM_ID,
   PHOENIX_PROGRAM_ID,
 } from "../../services/tx-build.ts";
@@ -163,12 +167,12 @@ function seedDelegatedPolicy(state: StubState, opts: { tripState?: keyof typeof 
 // --- intent helpers ----------------------------------------------------------
 function signedIntentBody(
   signer: Keypair,
-  overrides: { agentKey?: string; issuedAt?: number } = {},
+  overrides: { agentKey?: string; issuedAt?: number; policy?: string; orderOverride?: Record<string, unknown> } = {},
 ): Record<string, unknown> {
   const req = {
-    policy: policyPda(OWNER.publicKey.toBase58()),
+    policy: overrides.policy ?? policyPda(OWNER.publicKey.toBase58()),
     agentKey: overrides.agentKey ?? AGENT.publicKey.toBase58(),
-    order: { market: "SOL-PERP", side: "Long" as const, notionalUsd: 1000, kind: "market" as const },
+    order: { market: "SOL-PERP", side: "Long" as const, notionalUsd: 1000, kind: "market" as const, ...overrides.orderOverride },
     issuedAt: overrides.issuedAt ?? NOW,
   };
   const spec = orderIntentSpec(req);
@@ -339,10 +343,10 @@ test("kill_owner_only_in_body — non-owner refused in-body OwnerOnly; owner get
   const policy = policyPda(ownerAddr);
   seedDelegatedPolicy(state);
   const api = createTxApi(stubDeps(state));
-  const killMsg = canonicalKillMessage({ policy, owner: ownerAddr });
+  const killMsg = canonicalKillMessage({ policy, owner: ownerAddr, issuedAt: NOW });
 
   // Non-owner signature over the kill message → in-body OwnerOnly (§8.1(ii)).
-  const denied = await api.kill({ policy, owner: ownerAddr, ownerSignature: signText(killMsg, STRANGER) });
+  const denied = await api.kill({ policy, owner: ownerAddr, ownerSignature: signText(killMsg, STRANGER), issuedAt: NOW });
   assert.equal(denied.status, 200, "owner-only check lives in the body, not an HTTP guard");
   const deniedBody = Schemas.domainRefusal.parse(await denied.json());
   assert.equal(deniedBody.outcome, "refused", "non-owner gets no kill receipt");
@@ -350,7 +354,7 @@ test("kill_owner_only_in_body — non-owner refused in-body OwnerOnly; owner get
   assert.equal(state.submits, 0, "non-owner never reaches the submit edge");
 
   // Owner signature → receipt trip_state = killed path (§8.2 fixed set).
-  const ok = await api.kill({ policy, owner: ownerAddr, ownerSignature: signText(killMsg, OWNER) });
+  const ok = await api.kill({ policy, owner: ownerAddr, ownerSignature: signText(killMsg, OWNER), issuedAt: NOW });
   assert.equal(ok.status, 200);
   const receipt = Schemas.kill.parse(await ok.json());
   assert.equal(receipt.outcome, "pending", "submit receipt never claims filled (A8)");
@@ -365,7 +369,9 @@ test("kill_owner_only_in_body — non-owner refused in-body OwnerOnly; owner get
   const killed = freshState();
   seedDelegatedPolicy(killed, { tripState: "killed" });
   const killedBody = Schemas.domainRefusal.parse(
-    await (await createTxApi(stubDeps(killed)).kill({ policy, owner: ownerAddr, ownerSignature: signText(killMsg, OWNER) })).json(),
+    await (
+      await createTxApi(stubDeps(killed)).kill({ policy, owner: ownerAddr, ownerSignature: signText(killMsg, OWNER), issuedAt: NOW })
+    ).json(),
   );
   assert.equal(killedBody.outcome, "refused");
   assert.equal(killedBody.refusalReason, "ConditionNotMet");
@@ -378,8 +384,8 @@ test("rescue_topup_is_never_an_endpoint — topUp is a 422-class rejection, clos
   const policy = policyPda(ownerAddr);
   seedDelegatedPolicy(state);
   const api = createTxApi(stubDeps(state));
-  const rescueSig = (market: string, signer: Keypair) =>
-    signText(canonicalRescueMessage({ policy, owner: ownerAddr, market }), signer);
+  const rescueSig = (market: string, signer: Keypair, issuedAt = NOW) =>
+    signText(canonicalRescueMessage({ policy, owner: ownerAddr, market, issuedAt }), signer);
 
   // A top-up request is malformed for this plane: §8.1(i) 4xx, never a 200 arm.
   const topUp = await api.rescue({
@@ -388,6 +394,7 @@ test("rescue_topup_is_never_an_endpoint — topUp is a 422-class rejection, clos
     params: { market: "SOL-PERP" },
     owner: ownerAddr,
     ownerSignature: rescueSig("SOL-PERP", OWNER),
+    issuedAt: NOW,
   });
   assert.ok(topUp.status === 404 || topUp.status === 422, `topUp must be 4xx-class, got ${topUp.status}`);
   const topUpBody = await topUp.json();
@@ -406,6 +413,7 @@ test("rescue_topup_is_never_an_endpoint — topUp is a 422-class rejection, clos
     params: { market: "SOL-PERP" },
     owner: ownerAddr,
     ownerSignature: rescueSig("SOL-PERP", OWNER),
+    issuedAt: NOW,
   });
   assert.equal(ok.status, 200);
   const receipt = Schemas.rescue.parse(await ok.json());
@@ -421,6 +429,7 @@ test("rescue_topup_is_never_an_endpoint — topUp is a 422-class rejection, clos
     params: { market: "SOL-PERP" },
     owner: ownerAddr,
     ownerSignature: rescueSig("SOL-PERP", STRANGER),
+    issuedAt: NOW,
   });
   const strangerBody = await strangerClose.json();
   assert.ok(typeof strangerBody === "object" && strangerBody !== null && "outcome" in strangerBody);
@@ -533,4 +542,196 @@ test("account_get_and_build_guard — state by authority, NoTraderAccount, Trade
   const phoenixIx = tx.instructions.find((ix) => ix.programId.toBase58() === PHOENIX_PROGRAM_ID);
   assert.ok(phoenixIx, "creation ix targets the Phoenix program");
   assert.equal(tx.instructions[0].programId.toBase58(), ComputeBudgetProgram.programId.toBase58());
+});
+
+// --- FIX ROUND C1: limit orders encode price-BP (harness ground truth) --------
+test("limit_order_price_encoded_as_bp — $30.00 → 300_000, $0.50 → 5_000 (order.rs ground truth)", async () => {
+  const state = freshState();
+  seedDelegatedPolicy(state);
+  const api = createTxApi(stubDeps(state));
+  const body = signedIntentBody(AGENT, { orderOverride: { market: "SOL-PERP", side: "Short", notionalUsd: 250, kind: "limit", limitPrice: 30 } });
+  const res = await api.ordersBuild(body);
+  assert.equal(res.status, 200);
+  const built = Schemas.ordersBuild.parse(await res.json());
+  assert.ok("transactionBase64" in built, "valid limit intent builds");
+  const tx = Transaction.from(Buffer.from(built.transactionBase64, "base64"));
+  const orderIx = tx.instructions.find((ix) => ix.programId.toBase58() === GUARDIAN_PROGRAM_ID);
+  assert.ok(orderIx);
+  // Anchor's decode returns {name, data}; the decoded args live under data.o.
+  const decodedUnknown: unknown = new BorshCoder(guardianIdl() as never).instruction.decode(orderIx.data);
+  if (typeof decodedUnknown !== "object" || decodedUnknown === null || !("data" in decodedUnknown)) {
+    assert.fail("guardian ix must decode");
+  }
+  // JSON round-trip turns the decoded BN into its hex string — keeps the
+  // assertion free of anchor's un-narrowable BN re-export.
+  const decodedJson: unknown = JSON.parse(JSON.stringify(decodedUnknown));
+  if (typeof decodedJson !== "object" || decodedJson === null || !("data" in decodedJson)) {
+    assert.fail("decoded ix must carry data");
+  }
+  const decodedArgs: unknown = decodedJson.data;
+  if (typeof decodedArgs !== "object" || decodedArgs === null || !("o" in decodedArgs)) {
+    assert.fail("order ix must decode with `o` args");
+  }
+  const orderArgs: unknown = decodedArgs.o;
+  if (typeof orderArgs !== "object" || orderArgs === null || !("limit_price_q64" in orderArgs)) {
+    assert.fail("order args must carry limit_price_q64");
+  }
+  const limitBp: unknown = orderArgs.limit_price_q64;
+  // The IDL field is misleadingly named `limit_price_q64` — the value is BP:
+  // order.rs:374 (expected_bp), :905 (limit_price_q64_to_ticks(limit_bp)), IDL
+  // doc "$150.00 → 1_500_000", harness pin 300_000 for $30.00.
+  if (typeof limitBp !== "string") assert.fail("decoded limit price must serialize to a hex string");
+  assert.equal(parseInt(limitBp, 16), 300_000, "$30.00 must encode as 300_000 bp");
+
+  const subDollar = Schemas.ordersBuild.parse(
+    await (
+      await api.ordersBuild(
+        signedIntentBody(AGENT, { orderOverride: { market: "SOL-PERP", side: "Short", notionalUsd: 250, kind: "limit", limitPrice: 0.5 } }),
+      )
+    ).json(),
+  );
+  assert.ok("transactionBase64" in subDollar, "sub-dollar limit builds (u64-safe at bp scale)");
+});
+
+// --- FIX ROUND I2: float-exact cents ------------------------------------------
+test("usd_floats_accepted_exact_cents — 19.99/4.1/0.29 build; 19.999 rejected as malformed", async () => {
+  const state = freshState();
+  seedDelegatedPolicy(state);
+  const api = createTxApi(stubDeps(state));
+  for (const usd of [19.99, 4.1, 0.29]) {
+    const res = await api.ordersBuild(signedIntentBody(AGENT, { orderOverride: { market: "SOL-PERP", side: "Long", notionalUsd: usd, kind: "market" } }));
+    assert.equal(res.status, 200, `${usd} must not be rejected by float noise`);
+    const body = Schemas.ordersBuild.parse(await res.json());
+    assert.ok("transactionBase64" in body, `${usd} builds`);
+  }
+  // Over-precision USD fails the request schema before any intent work —
+  // construct the raw body without signing (the schema gate precedes auth).
+  const overPrecision = await api.ordersBuild({
+    policy: policyPda(OWNER.publicKey.toBase58()),
+    agentKey: AGENT.publicKey.toBase58(),
+    order: { market: "SOL-PERP", side: "Long", notionalUsd: 19.999, kind: "market" },
+    issuedAt: NOW,
+    signature: "unused-before-validation",
+  });
+  assert.equal(overPrecision.status, 400, "3-decimal USD is still malformed input (§8.1(i))");
+});
+
+// --- FIX ROUND I3: malformed addresses are 400, never a 500 -------------------
+test("malformed_addresses_rejected_4xx — garbage policy/owner never reaches a PublicKey throw", async () => {
+  const state = freshState();
+  seedDelegatedPolicy(state);
+  const api = createTxApi(stubDeps(state));
+  const garbage = "not-a-pubkey!!!";
+
+  // Owner path (delegate build).
+  const delegate = await api.delegateBuild({ mode: "delegate", owner: garbage, rope: {
+    maxLeverage: 5, markets: ["SOL-PERP"], dailyLossLimitUsd: 500, maxSlippageBp: 500, autoCloseEnabled: false,
+  } });
+  assert.equal(delegate.status, 400, "garbage owner on delegate build is malformed input");
+
+  // Agent path (orders build).
+  const order = await api.ordersBuild(signedIntentBody(AGENT, { policy: garbage }));
+  assert.equal(order.status, 400, "garbage policy on agent build is malformed input");
+
+  // account GET query.
+  const account = await api.accountGet(garbage);
+  assert.equal(account.status, 400, "garbage authority on account GET is malformed input");
+
+  // Kill body.
+  const kill = await api.kill({ policy: garbage, owner: OWNER.publicKey.toBase58(), ownerSignature: "x", issuedAt: NOW });
+  assert.equal(kill.status, 400, "garbage policy on kill is malformed input");
+});
+
+// --- FIX ROUND I4: owner-action signatures are fresh and single-use -----------
+test("owner_action_fresh_and_single_use — replay inside window refused; stale issuedAt refused", async () => {
+  const state = freshState();
+  const ownerAddr = OWNER.publicKey.toBase58();
+  const policy = policyPda(ownerAddr);
+  seedDelegatedPolicy(state);
+  const api = createTxApi(stubDeps(state));
+  const killMsg = canonicalKillMessage({ policy, owner: ownerAddr, issuedAt: NOW });
+  const killBody = { policy, owner: ownerAddr, ownerSignature: signText(killMsg, OWNER), issuedAt: NOW };
+
+  const first = Schemas.kill.parse(await (await api.kill(killBody)).json());
+  assert.equal(first.outcome, "pending", "first presentation builds + submits");
+
+  // Same canonical message again inside the window → replay refused (stale
+  // re-arm / re-fire protection).
+  const replay = await api.kill({ ...killBody });
+  assert.equal(replay.status, 200);
+  const replayBody = Schemas.domainRefusal.parse(await replay.json());
+  assert.equal(replayBody.refusalReason, "OwnerOnly");
+  assert.equal(detailOf(replayBody.details, "stage"), "replay");
+
+  // Issued 61 s ago → outside the window → refused before any submit.
+  const staleMsg = canonicalKillMessage({ policy, owner: ownerAddr, issuedAt: NOW - 61 });
+  const stale = await api.kill({ policy, owner: ownerAddr, ownerSignature: signText(staleMsg, OWNER), issuedAt: NOW - 61 });
+  const staleBody = Schemas.domainRefusal.parse(await stale.json());
+  assert.equal(staleBody.refusalReason, "OwnerOnly");
+  assert.equal(detailOf(staleBody.details, "stage"), "window");
+});
+
+// --- FIX ROUND I5: infra failures are 502 UpstreamFatal ------------------------
+test("rpc_outage_maps_to_502 — blockhash outage on build arms, revoke arm included", async () => {
+  const outage = (state: StubState): TxApiDeps => {
+    const deps = stubDeps(state);
+    return {
+      ...deps,
+      rpc: {
+        ...deps.rpc,
+        async getLatestBlockhash() {
+          throw new RpcUnavailable("getLatestBlockhash failed at the RPC edge");
+        },
+      },
+    };
+  };
+  const ownerAddr = OWNER.publicKey.toBase58();
+
+  // Delegate arm: blockhash outage → 502 (infra), not 400 (malformed).
+  const delegateState = freshState();
+  putAccount(
+    delegateState,
+    traderAccountPda(ownerAddr),
+    traderData({ authority: OWNER.publicKey }),
+    PHOENIX_PROGRAM_ID,
+  );
+  const delegateRes = await createTxApi(outage(delegateState)).delegateBuild({
+    mode: "delegate",
+    owner: ownerAddr,
+    rope: { maxLeverage: 5, markets: ["SOL-PERP"], dailyLossLimitUsd: 500, maxSlippageBp: 500, autoCloseEnabled: false },
+  });
+  assert.equal(delegateRes.status, 502, "blockhash outage is infra (§10), not malformed input");
+  const delegateBody = await delegateRes.json();
+  assert.equal((delegateBody as { error: string }).error, "UpstreamFatal");
+
+  // Revoke arm: guards pass, blockhash outage → 502, never an unhandled 500.
+  const revokeState = freshState();
+  putAccount(
+    revokeState,
+    traderAccountPda(ownerAddr),
+    traderData({ authority: OWNER.publicKey, positionAuthority: new PublicKey(authorityPda(ownerAddr)) }),
+    PHOENIX_PROGRAM_ID,
+  );
+  const revokeRes = await createTxApi(outage(revokeState)).delegateBuild({ mode: "revoke", owner: ownerAddr });
+  assert.equal(revokeRes.status, 502, "revoke arm maps infra failure to 502");
+  const revokeBody = await revokeRes.json();
+  assert.equal((revokeBody as { error: string }).error, "UpstreamFatal");
+});
+
+// --- FIX ROUND F6: Upstash replay SET wire form --------------------------------
+test("upstash_replay_wire_form — SET args as path segments in Redis order", async () => {
+  const captured: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    captured.push(String(input));
+    return new Response(JSON.stringify({ result: "OK" }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const cache = upstashReplayCache("https://cache.example", "token");
+    const fresh = await cache.setIfAbsent("belay:intent:abc123", 60);
+    assert.equal(fresh, true, `"OK" result = first presentation`);
+    assert.equal(captured[0], "https://cache.example/set/belay:intent:abc123/1/EX/60/NX");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

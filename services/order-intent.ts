@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { PublicKey } from "@solana/web3.js";
+import { centsOf } from "../shared/usd.ts";
 import type { PolicyRead } from "./tx-build.ts";
 
 export const INTENT_DOMAIN = "belay-order-intent-v1";
@@ -40,27 +41,35 @@ export interface OrderIntentSpec {
   notionalUsdCents: number;
   kind: "market" | "limit";
   /** Chain-level u64 decimal actually placed in the instruction (or null). */
-  limitPriceQ64: string | null;
+  limitPriceBp: string | null; // chain-level price-bp (the IDL field is misleadingly named)
   issuedAt: number; // unix seconds, carried in the signed bytes
   network: "mainnet-fork";
 }
 
-/** USD with at most 2 decimals → integer cents (deterministic, no floats left). */
+/** USD with at most 2 decimals → integer cents (deterministic, float-exact). */
 export function usdToCents(usd: number, field: string): number {
-  const cents = usd * 100;
-  if (!Number.isInteger(cents) || !Number.isFinite(cents)) {
+  try {
+    return centsOf(usd);
+  } catch {
     throw new IntentFormatError(`${field} must be a 2-decimal USD amount, got ${usd}`);
   }
-  return cents;
 }
 
-/** 4-decimal USD price → chain-level q64.32 fixed point (u64 decimal string). */
-export function priceToQ64(price: number, field: string): string {
-  const scaled = price * 10_000;
-  if (!Number.isInteger(scaled) || !Number.isFinite(scaled)) {
+// The chain contract for the IDL's misleadingly-named `limit_price_q64` field
+// is PRICE-BP (program source: order.rs uses the value directly as
+// `expected_bp` and `limit_price_q64_to_ticks(limit_bp, …)`; IDL doc: "$0.0001,
+// so SOL at $150.00 is 1_500_000"). 4-decimal USD price → price × 10⁴.
+const PRICE_BP_SCALE = 10_000;
+const BP_EPSILON = 1e-6;
+
+/** 4-decimal USD price → chain-level price-bp (u64 decimal string). */
+export function priceToBp(price: number, field: string): string {
+  const scaled = price * PRICE_BP_SCALE;
+  const bp = Math.round(scaled);
+  if (!Number.isFinite(bp) || Math.abs(scaled - bp) > BP_EPSILON) {
     throw new IntentFormatError(`${field} must be a 4-decimal price, got ${price}`);
   }
-  return ((BigInt(scaled) * (2n ** 64n)) / 10_000n).toString();
+  return bp.toString();
 }
 
 /**
@@ -77,10 +86,10 @@ export function orderIntentSpec(req: OrderIntentRequest): OrderIntentSpec {
   if (!MARKET_SYMBOL.test(req.order.market)) {
     throw new IntentFormatError(`market must be a symbol like SOL-PERP, got ${req.order.market}`);
   }
-  let limitPriceQ64: string | null = null;
+  let limitPriceBp: string | null = null;
   if (req.order.kind === "limit") {
     if (req.order.limitPrice === undefined) throw new IntentFormatError("limit order requires limitPrice");
-    limitPriceQ64 = priceToQ64(req.order.limitPrice, "order.limitPrice");
+    limitPriceBp = priceToBp(req.order.limitPrice, "order.limitPrice");
   }
   if (!Number.isInteger(req.issuedAt)) throw new IntentFormatError("issuedAt must be unix seconds");
   return {
@@ -90,7 +99,7 @@ export function orderIntentSpec(req: OrderIntentRequest): OrderIntentSpec {
     side: req.order.side,
     notionalUsdCents: usdToCents(req.order.notionalUsd, "order.notionalUsd"),
     kind: req.order.kind,
-    limitPriceQ64,
+    limitPriceBp,
     issuedAt: req.issuedAt,
     network: "mainnet-fork",
   };
@@ -111,7 +120,7 @@ export function canonicalOrderIntent(spec: OrderIntentSpec): string {
     `side:${spec.side}`,
     `notional_usd_cents:${spec.notionalUsdCents}`,
     `kind:${spec.kind}`,
-    `limit_price_q64:${spec.limitPriceQ64 ?? "-"}`,
+    `limit_price_bp:${spec.limitPriceBp ?? "-"}`,
     `issued_at:${spec.issuedAt}`,
     `intent_ttl_seconds:${INTENT_TTL_SECONDS}`,
     `network:${spec.network}`,
@@ -125,6 +134,15 @@ export function intentBytes(spec: OrderIntentSpec): Uint8Array {
 /** Replay-cache key: the sha256 of the exact canonical bytes. */
 export function intentCacheKey(spec: OrderIntentSpec): string {
   return `belay:intent:${createHash("sha256").update(intentBytes(spec)).digest("hex")}`;
+}
+
+/**
+ * Replay-cache key for OWNER-ACTION canonical messages (kill/rescue/policy):
+ * same discipline as intents — hash of the exact canonical bytes, so any
+ * field difference (including issued_at) yields a distinct key.
+ */
+export function ownerActionCacheKey(canonicalMessage: string): string {
+  return `belay:owner-action:${createHash("sha256").update(canonicalMessage, "utf8").digest("hex")}`;
 }
 
 // --- replay cache (60 s TTL; Redis SET NX EX per §9, memory fallback) ---------
@@ -159,16 +177,19 @@ export function memoryReplayCache(now: () => number = Date.now): ReplayCache {
 }
 
 /**
- * Upstash REST binding: `SET key 1 EX ttl NX` per §9's dedupe-lock discipline
- * (state-bearing, eviction off). Atomic single-command insert; "OK" = first
- * presentation, null = replayed.
+ * Upstash REST binding: `SET key 1 EX ttl NX` sent in the DOCUMENTED wire
+ * form — command args as path segments in Redis-protocol order
+ * (/set/{key}/1/EX/{ttl}/NX; Upstash REST docs, "API Semantics"). Atomic
+ * single-command insert; "OK" = first presentation, null = replayed.
+ * Cache keys are `belay:<scope>:<sha256-hex>` — no `/`, no spaces — so the
+ * path segments stay unambiguous without encoding.
  */
 export function upstashReplayCache(url: string, token: string): ReplayCache {
   return {
     async setIfAbsent(key, ttlSeconds) {
       let res: Response;
       try {
-        res = await fetch(`${url}/set/${encodeURIComponent(key)}/1?EX=${ttlSeconds}&NX`, {
+        res = await fetch(`${url}/set/${key}/1/EX/${ttlSeconds}/NX`, {
           method: "POST",
           headers: { Authorization: `Bearer ${token}` },
         });

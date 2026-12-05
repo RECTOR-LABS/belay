@@ -34,15 +34,19 @@ import {
   buildOrderTx,
   buildPolicyActionTx,
   buildRevokeTx,
+  RpcUnavailable,
   type MarketTail,
   type PolicyActionSpec,
   type PolicyRead,
   type RpcClient,
 } from "./tx-build.ts";
 import {
+  INTENT_MAX_FUTURE_SKEW_SECONDS,
+  INTENT_TTL_SECONDS,
   IntentFormatError,
   orderIntentSpec,
-  priceToQ64,
+  ownerActionCacheKey,
+  priceToBp,
   upstashReplayCache,
   verifyOrderIntent,
   type ReplayCache,
@@ -55,6 +59,7 @@ import {
   type TxSubmitClient,
 } from "./tx-submit.ts";
 import { env } from "../shared/env.ts";
+import { isUsd2dp } from "../shared/usd.ts";
 import { Schemas, type PreflightCheck, type Receipt } from "../shared/schemas/api.ts";
 
 export interface TxApiDeps {
@@ -77,8 +82,20 @@ export function prodDeps(): TxApiDeps {
 
 // --- request schemas (validation class §8.1(i); Task 2 owns response schemas) ---
 const MARKET_SYMBOL = /^[A-Za-z0-9-]{1,24}$/;
+// Malformed addresses must be a 400, never an unhandled PublicKey throw (500).
+const PubkeyStr = z
+  .string()
+  .min(1)
+  .refine((v) => {
+    try {
+      new PublicKey(v);
+      return true;
+    } catch {
+      return false;
+    }
+  }, { message: "must be a valid base58 pubkey" });
 const twoDecimals = (label: string) =>
-  z.number().positive().refine((v) => Number.isInteger(v * 100), { message: `${label} must be a 2-decimal USD amount` });
+  z.number().positive().refine(isUsd2dp, { message: `${label} must be a 2-decimal USD amount` });
 
 const RopeRequest = z.object({
   // §3.2 ranges (the program's InvalidLimitArgs family): the §6 closed list has
@@ -100,9 +117,9 @@ const OrderBody = z.object({
 });
 
 const OrdersBuildRequest = z.object({
-  policy: z.string().min(1),
-  agentKey: z.string().min(1).optional(),
-  owner: z.string().min(1).optional(),
+  policy: PubkeyStr,
+  agentKey: PubkeyStr.optional(),
+  owner: PubkeyStr.optional(),
   order: OrderBody,
   issuedAt: z.number().int().optional(),
   signature: z.string().min(1).optional(),
@@ -110,55 +127,60 @@ const OrdersBuildRequest = z.object({
 
 const DelegateBuildRequest = z.object({
   mode: z.enum(["delegate", "revoke"]),
-  owner: z.string().min(1),
+  owner: PubkeyStr,
   rope: RopeRequest.optional(),
 });
 
-const AccountBuildRequest = z.object({ owner: z.string().min(1) });
+const AccountBuildRequest = z.object({ owner: PubkeyStr });
 
 const PolicyRequest = z.object({
   action: z.enum(["addAgent", "revokeAgent", "setLimits", "setAutoClose", "rearm"]),
-  policy: z.string().min(1),
-  owner: z.string().min(1),
+  policy: PubkeyStr,
+  owner: PubkeyStr,
   ownerSignature: z.string().min(1),
-  agent: z.string().min(1).optional(),
+  issuedAt: z.number().int(),
+  agent: PubkeyStr.optional(),
   limits: RopeRequest.optional(),
   autoClose: z.boolean().optional(),
 });
 
 const RescueRequest = z.object({
-  policy: z.string().min(1),
+  policy: PubkeyStr,
   kind: z.string().min(1), // only "close" passes the service gate (§8.1(i) otherwise)
   params: z.object({
     market: z.string().regex(MARKET_SYMBOL),
     maxSlippageBpOverride: z.number().int().min(0).max(500).optional(),
   }),
-  owner: z.string().min(1),
+  owner: PubkeyStr,
   ownerSignature: z.string().min(1),
+  issuedAt: z.number().int(),
 });
 
 const KillRequest = z.object({
-  policy: z.string().min(1),
-  owner: z.string().min(1),
+  policy: PubkeyStr,
+  owner: PubkeyStr,
   ownerSignature: z.string().min(1),
+  issuedAt: z.number().int(),
 });
 
 const OrdersSubmitRequest = z.object({
   signedTxBase64: z.string().min(1),
   // §8.2's fixed receipt requires policyPda + kind; the FE knows both, so the
   // submit body carries them alongside the §8-pinned signedTxBase64 (recorded).
-  policyPda: z.string().min(1),
+  policyPda: PubkeyStr,
   kind: z.string().min(1),
 });
 
 // --- canonical owner-action messages (S-6 shadow: the owner signs these in
-// the wallet; the API verifies against the policy's ON-CHAIN owner_wallet) ---
-export function canonicalKillMessage(input: { policy: string; owner: string }): string {
-  return `belay-kill-v1\npolicy:${input.policy}\nowner:${input.owner}\nnetwork:mainnet-fork`;
+// the wallet; the API verifies against the policy's ON-CHAIN owner_wallet,
+// then enforces the same 60 s freshness + single-use replay discipline as
+// order intents — a captured signature must not verify forever) ---------------
+export function canonicalKillMessage(input: { policy: string; owner: string; issuedAt: number }): string {
+  return `belay-kill-v1\npolicy:${input.policy}\nowner:${input.owner}\nissued_at:${input.issuedAt}\nnetwork:mainnet-fork`;
 }
 
-export function canonicalRescueMessage(input: { policy: string; owner: string; market: string }): string {
-  return `belay-rescue-v1\nkind:close\npolicy:${input.policy}\nowner:${input.owner}\nmarket:${input.market}\nnetwork:mainnet-fork`;
+export function canonicalRescueMessage(input: { policy: string; owner: string; market: string; issuedAt: number }): string {
+  return `belay-rescue-v1\nkind:close\npolicy:${input.policy}\nowner:${input.owner}\nmarket:${input.market}\nissued_at:${input.issuedAt}\nnetwork:mainnet-fork`;
 }
 
 /** args = stable-key canonical JSON of the action's parameters. */
@@ -167,6 +189,7 @@ export function canonicalPolicyMessage(input: {
   policy: string;
   owner: string;
   args: Record<string, unknown>;
+  issuedAt: number;
 }): string {
   return [
     "belay-policy-v1",
@@ -174,6 +197,7 @@ export function canonicalPolicyMessage(input: {
     `policy:${input.policy}`,
     `owner:${input.owner}`,
     `args:${canonicalJson(input.args)}`,
+    `issued_at:${input.issuedAt}`,
     "network:mainnet-fork",
   ].join("\n");
 }
@@ -198,6 +222,55 @@ function verifyOwnerSignature(message: string, signatureBase64: string, ownerKey
   } catch {
     return false;
   }
+}
+
+type OwnerActionGate = Response | null;
+
+/**
+ * S-6 shadow auth for owner actions: signature + owner binding → 60 s
+ * freshness window (same skew bound as order intents) → single-use replay
+ * consumption keyed on the canonical message hash. Null = verified fresh;
+ * a Response = the typed in-body refusal to return. Freshness/replay failures
+ * are `OwnerOnly` (the S-6 family — the signature is not a usable
+ * authorization outside the window), with the leg named in details.stage.
+ */
+async function ownerActionGate(
+  deps: TxApiDeps,
+  input: { message: string; ownerSignature: string; expectedOwner: string; claimedOwner: string; issuedAt: number },
+): Promise<OwnerActionGate> {
+  const valid = verifyOwnerSignature(input.message, input.ownerSignature, input.expectedOwner);
+  if (!valid || input.claimedOwner !== input.expectedOwner) {
+    return refusal("OwnerOnly", { stage: "signature_or_owner" });
+  }
+  const nowSec = Math.floor(deps.now().getTime() / 1000);
+  if (input.issuedAt < nowSec - INTENT_TTL_SECONDS) {
+    return refusal("OwnerOnly", { stage: "window", why: "action signature expired outside the 60 s window" });
+  }
+  if (input.issuedAt > nowSec + INTENT_MAX_FUTURE_SKEW_SECONDS) {
+    return refusal("OwnerOnly", { stage: "window", why: "issuedAt too far in the future" });
+  }
+  let fresh: boolean;
+  try {
+    fresh = await deps.replay.setIfAbsent(ownerActionCacheKey(input.message), INTENT_TTL_SECONDS);
+  } catch (cause) {
+    return refusal("OwnerOnly", { stage: "replay_cache", why: `fail-closed: replay cache unavailable (${String(cause)})` });
+  }
+  if (!fresh) {
+    return refusal("OwnerOnly", { stage: "replay", why: "action signature already presented inside the window" });
+  }
+  return null;
+}
+
+/** Maps infra-class RPC failures to 502 UpstreamFatal; rethrows the rest. */
+function infraGuard<Arg>(handler: (arg: Arg) => Promise<Response>): (arg: Arg) => Promise<Response> {
+  return async (arg) => {
+    try {
+      return await handler(arg);
+    } catch (cause) {
+      if (cause instanceof RpcUnavailable) return upstreamFatal(cause.message);
+      throw cause;
+    }
+  };
 }
 
 // --- response helpers ----------------------------------------------------------
@@ -268,10 +341,21 @@ export function createTxApi(deps: TxApiDeps) {
     }
   }
 
-  return {
+  /** Builder-catch helper: infra → 502 via throw; validation-shaped → 400. */
+  function buildFailure(label: string, cause: unknown): Response {
+    if (cause instanceof RpcUnavailable) throw cause; // infraGuard → 502 UpstreamFatal
+    return badRequest(`${label} build failed: ${String(cause)}`);
+  }
+
+  const api = {
     /** GET /api/account?authority= — trader-account state by authority (§8). */
     async accountGet(authority: string): Promise<Response> {
       if (authority.length === 0) return badRequest("authority query parameter is required");
+      try {
+        new PublicKey(authority);
+      } catch {
+        return badRequest("authority must be a valid base58 pubkey");
+      }
       const trader = await readTrader(deps.rpc, authority);
       if (trader.authority === null) return refusal("NoTraderAccount", { authority });
       const body = {
@@ -296,7 +380,7 @@ export function createTxApi(deps: TxApiDeps) {
       try {
         built = await buildAccountTx(deps.rpc, owner);
       } catch (cause) {
-        return badRequest(`account build failed: ${String(cause)}`);
+        return buildFailure("account", cause);
       }
       return jsonResponse(Schemas.accountBuild, {
         transactionBase64: built.transactionBase64,
@@ -333,7 +417,7 @@ export function createTxApi(deps: TxApiDeps) {
         try {
           built = await buildDelegateTx(deps.rpc, owner, rope, markets);
         } catch (cause) {
-          return badRequest(`delegate build failed: ${String(cause)}`);
+          return buildFailure("delegate", cause);
         }
         return jsonResponse(Schemas.delegateBuild, {
           transactionBase64: built.transactionBase64,
@@ -352,7 +436,12 @@ export function createTxApi(deps: TxApiDeps) {
       if (trader.positionAuthority !== authorityPda(owner)) {
         return refusal("NotDelegated", { positionAuthority: trader.positionAuthority });
       }
-      const built = await buildRevokeTx(deps.rpc, owner);
+      let built;
+      try {
+        built = await buildRevokeTx(deps.rpc, owner);
+      } catch (cause) {
+        return buildFailure("revoke", cause); // RPC outage → 502, never a 500
+      }
       return jsonResponse(Schemas.delegateBuild, {
         transactionBase64: built.transactionBase64,
         preflightChecks: [
@@ -437,11 +526,11 @@ export function createTxApi(deps: TxApiDeps) {
           market: tail,
           side: order.side,
           kind: order.kind,
-          limitPriceQ64: order.kind === "limit" && order.limitPrice !== undefined ? priceToQ64(order.limitPrice, "order.limitPrice") : null,
+          limitPriceBp: order.kind === "limit" && order.limitPrice !== undefined ? priceToBp(order.limitPrice, "order.limitPrice") : null,
           notionalUsdCents: usdCents(order.notionalUsd),
         });
       } catch (cause) {
-        return badRequest(`order build failed: ${String(cause)}`);
+        return buildFailure("order", cause);
       }
       return jsonResponse(Schemas.ordersBuild, {
         transactionBase64: built.transactionBase64,
@@ -501,12 +590,15 @@ export function createTxApi(deps: TxApiDeps) {
             : action === "setAutoClose"
               ? { enabled: parsed.data.autoClose }
               : {};
-      const verified = verifyOwnerSignature(
-        canonicalPolicyMessage({ action, policy, owner, args }),
-        ownerSignature,
-        policyRead.ownerWallet,
-      );
-      if (!verified || owner !== policyRead.ownerWallet) return refusal("OwnerOnly", { stage: "signature_or_owner" });
+      const message = canonicalPolicyMessage({ action, policy, owner, args, issuedAt: parsed.data.issuedAt });
+      const gate = await ownerActionGate(deps, {
+        message,
+        ownerSignature: ownerSignature,
+        expectedOwner: policyRead.ownerWallet,
+        claimedOwner: owner,
+        issuedAt: parsed.data.issuedAt,
+      });
+      if (gate !== null) return gate;
 
       // Per-action pre-checks mirroring the program (A11-typed outcomes only).
       let actionSpec: PolicyActionSpec;
@@ -551,7 +643,7 @@ export function createTxApi(deps: TxApiDeps) {
       try {
         built = await buildPolicyActionTx(deps.rpc, owner, actionSpec);
       } catch (cause) {
-        return badRequest(`policy action build failed: ${String(cause)}`);
+        return buildFailure("policy action", cause);
       }
       return submitGuarded(
         submitOrdersTx(deps, {
@@ -577,9 +669,14 @@ export function createTxApi(deps: TxApiDeps) {
 
       const policyRead = await readPolicy(deps.rpc, policy);
       if (policyRead === null) return policyNotFound(policy);
-      if (!verifyOwnerSignature(canonicalRescueMessage({ policy, owner, market: params.market }), ownerSignature, policyRead.ownerWallet)) {
-        return refusal("OwnerOnly", { stage: "signature_or_owner" });
-      }
+      const gate = await ownerActionGate(deps, {
+        message: canonicalRescueMessage({ policy, owner, market: params.market, issuedAt: parsed.data.issuedAt }),
+        ownerSignature,
+        expectedOwner: policyRead.ownerWallet,
+        claimedOwner: owner,
+        issuedAt: parsed.data.issuedAt,
+      });
+      if (gate !== null) return gate;
 
       const tail = marketTail(params.market);
       if (tail === null) return badRequest(`unknown market symbol: ${params.market}`);
@@ -596,7 +693,7 @@ export function createTxApi(deps: TxApiDeps) {
       try {
         built = await buildCloseTx(deps.rpc, owner, policyRead.ownerWallet, { market: tail, maxSlippageBpOverride: override });
       } catch (cause) {
-        return badRequest(`rescue build failed: ${String(cause)}`);
+        return buildFailure("rescue", cause);
       }
       try {
         const landing = await submitRescueClose(deps, {
@@ -621,16 +718,21 @@ export function createTxApi(deps: TxApiDeps) {
       const policyRead = await readPolicy(deps.rpc, policy);
       if (policyRead === null) return policyNotFound(policy);
 
-      if (!verifyOwnerSignature(canonicalKillMessage({ policy, owner }), ownerSignature, policyRead.ownerWallet) || owner !== policyRead.ownerWallet) {
-        return refusal("OwnerOnly", { stage: "signature_or_owner" });
-      }
+      const gate = await ownerActionGate(deps, {
+        message: canonicalKillMessage({ policy, owner, issuedAt: parsed.data.issuedAt }),
+        ownerSignature,
+        expectedOwner: policyRead.ownerWallet,
+        claimedOwner: owner,
+        issuedAt: parsed.data.issuedAt,
+      });
+      if (gate !== null) return gate;
       if (policyRead.tripState === "killed") return refusal("ConditionNotMet", { stage: "already_killed", tripState: policyRead.tripState });
 
       let built;
       try {
         built = await buildKillTx(deps.rpc, owner);
       } catch (cause) {
-        return badRequest(`kill build failed: ${String(cause)}`);
+        return buildFailure("kill", cause);
       }
       return submitGuarded(
         submitOrdersTx(deps, {
@@ -644,6 +746,19 @@ export function createTxApi(deps: TxApiDeps) {
         }),
       );
     },
+  };
+
+  // Uniform infra classification: an RPC-unavailable throw from any guard
+  // read or builder becomes 502 UpstreamFatal (§10), never a 500 or a 400.
+  return {
+    accountGet: infraGuard(api.accountGet),
+    accountBuild: infraGuard(api.accountBuild),
+    delegateBuild: infraGuard(api.delegateBuild),
+    ordersBuild: infraGuard(api.ordersBuild),
+    ordersSubmit: infraGuard(api.ordersSubmit),
+    policy: infraGuard(api.policy),
+    rescue: infraGuard(api.rescue),
+    kill: infraGuard(api.kill),
   };
 }
 

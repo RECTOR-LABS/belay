@@ -14,6 +14,7 @@ import path from "node:path";
 import { BN, BorshCoder } from "@coral-xyz/anchor";
 import { Connection, ComputeBudgetProgram, PublicKey, TransactionInstruction, TransactionMessage } from "@solana/web3.js";
 import { buildRegisterTraderIx, type Authority, type TraderAddress } from "@ellipsis-labs/rise";
+import { centsOf } from "../shared/usd.ts";
 
 export const GUARDIAN_PROGRAM_ID = "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu";
 export const PHOENIX_PROGRAM_ID = "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih";
@@ -186,6 +187,10 @@ export function traderPositionAuthority(data: Buffer): string | null {
 }
 
 // --- RPC edge (narrow, injected; prod binds Helius via SOLANA_RPC_ENDPOINT) ---
+
+/** Infra-class RPC failure (§10): the API plane maps this to 502 UpstreamFatal. */
+export class RpcUnavailable extends Error {}
+
 export interface RpcClient {
   getLatestBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number }>;
   getAccountInfoBase64(pubkey: string): Promise<{ data: string; owner: string } | null>;
@@ -193,12 +198,23 @@ export interface RpcClient {
 
 export function heliusRpcClient(rpcEndpoint: string): RpcClient {
   const connection = new Connection(rpcEndpoint, "confirmed");
+  const asUnavailable = (what: string, cause: unknown): RpcUnavailable =>
+    new RpcUnavailable(`${what} failed at the RPC edge: ${String(cause)}`);
   return {
     async getLatestBlockhash() {
-      return connection.getLatestBlockhash();
+      try {
+        return await connection.getLatestBlockhash();
+      } catch (cause) {
+        throw asUnavailable("getLatestBlockhash", cause);
+      }
     },
     async getAccountInfoBase64(pubkey: string) {
-      const info = await connection.getAccountInfo(new PublicKey(pubkey));
+      let info;
+      try {
+        info = await connection.getAccountInfo(new PublicKey(pubkey));
+      } catch (cause) {
+        throw asUnavailable("getAccountInfo", cause);
+      }
       if (!info) return null;
       return { data: info.data.toString("base64"), owner: info.owner.toBase58() };
     },
@@ -262,9 +278,7 @@ export interface RopeInput {
 }
 
 export function usdCents(usd: number): number {
-  const cents = usd * 100;
-  if (!Number.isInteger(cents)) throw new Error(`USD value must be a 2-decimal amount, got ${usd}`);
-  return cents;
+  return centsOf(usd); // exact conversion (shared/usd.ts): Math.round + epsilon
 }
 
 function ropeArgs(rope: RopeInput, markets: MarketTail[]): IxArgs {
@@ -325,7 +339,7 @@ export interface OrderBuildSpec {
   market: MarketTail;
   side: "Long" | "Short";
   kind: "market" | "limit";
-  limitPriceQ64: string | null; // chain-level u64 decimal (the signed value)
+  limitPriceBp: string | null; // chain-level PRICE-BP decimal — the IDL field `limit_price_q64` is misleadingly named (order.rs uses it as expected_bp / limit_bp)
   notionalUsdCents: number;
 }
 
@@ -344,7 +358,9 @@ export async function buildOrderTx(rpc: RpcClient, signer: string, order: OrderB
         notional_usd_cents: new BN(order.notionalUsdCents),
         risk_class: { RiskIncreasing: {} },
         kind: kindVariant,
-        limit_price_q64: order.limitPriceQ64 === null ? null : new BN(order.limitPriceQ64),
+        // Borsh arg NAME stays `limit_price_q64` (IDL wire contract); the VALUE
+        // is price-bp per the program's own semantics (order.rs:374/905).
+        limit_price_q64: order.limitPriceBp === null ? null : new BN(order.limitPriceBp),
       },
     },
     [
