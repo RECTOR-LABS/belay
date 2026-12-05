@@ -30,15 +30,26 @@
 //         running fork at FORK_RPC_URL, default http://127.0.0.1:8899)
 // Output: the two genesis account files + the exact --account lines for boot.
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const { Keypair, PublicKey } = require("@solana/web3.js");
 
 const PHOENIX_PROGRAM_ID = "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih";
 const PERP_ASSET_MAP = "2nHGAaEw3D5dd4hVueaUNoygkQFmoeKqRQWnSPqSMFUC";
+const GLOBAL_CONFIGURATION = "2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ";
+// GlobalConfiguration.currentAuthorities.oracleAuthority byte offset — the
+// field the updateOraclePrices check compares the permission account's
+// authority against (decoded with @ellipsis-labs/rise decodeGlobalConfiguration;
+// AuthoritySet order: root@40, risk@72, market@104, oracle@136). Production's
+// value is Ellipsis-held (8wTcJdg4…), so provisioning re-points it at the
+// operator oracle key and parents the permission there — every key in the
+// chain is operator-held.
+const CONFIG_ORACLE_AUTHORITY_OFFSET = 136;
 // Cloned exchange root authority (Task 12 clone list; Probe-0 CONFIRMED).
 const EXCHANGE_ROOT = "GPgADQrhzGoUgLqxsZMKvSpwcLaJFVTq6gEixKhmcwpm";
 // The three cloned programs must ride in as genesis account overrides too:
@@ -132,15 +143,17 @@ function writeAccountJson(file, address, data, lamports, { executable = false, o
 
 const oracle = loadOrCreateOracleKeypair();
 const oracleAddress = new PublicKey(oracle.publicKey.toBytes());
+// The permission parent IS the config's oracleAuthority (patched below to the
+// operator key), so the PDA derives from the operator key on both sides.
 const [permissionPda, bump] = PublicKey.findProgramAddressSync(
-  [Buffer.from("permission"), new PublicKey(EXCHANGE_ROOT).toBytes(), oracleAddress.toBytes()],
+  [Buffer.from("permission"), oracleAddress.toBytes(), oracleAddress.toBytes()],
   new PublicKey(PHOENIX_PROGRAM_ID),
 );
 
 const permission = Buffer.alloc(168);
 PERMISSION_DISCRIMINANT.copy(permission, 0);
-permission.set(new PublicKey(EXCHANGE_ROOT).toBytes(), 8);
-permission.set(oracleAddress.toBytes(), 40);
+permission.set(oracleAddress.toBytes(), 8); // authority = oracleAuthority
+permission.set(oracleAddress.toBytes(), 40); // user = the signing oracle
 permission[72] = bump;
 permission.writeBigUInt64LE(PERMISSION_BITS_ORACLE, 80);
 permission.writeBigInt64LE(0n, 88); // never expires
@@ -149,6 +162,17 @@ permission.writeBigInt64LE(PERMISSION_ACTIONS_UNLIMITED, 96);
 const { data: map, lamports } = await fetchMap();
 if (map.length !== 1622064) throw new Error(`unexpected map size ${map.length}`);
 if (map.readUInt8(SOL_ENTRY + 826) !== 1) throw new Error("SOL min_oracle_responses is not 1 — revisit the patch plan");
+
+// Global configuration: re-point currentAuthorities.oracleAuthority at the
+// operator oracle key (the updateOraclePrices check compares the permission
+// account's authority against this field).
+const cfg = await (async () => {
+  const j = await rpc("getAccountInfo", [GLOBAL_CONFIGURATION, { encoding: "base64" }]);
+  if (!j.result?.value) throw new Error("global configuration not found on the source rpc");
+  return { data: Buffer.from(j.result.value.data[0], "base64"), lamports: BigInt(j.result.value.lamports) };
+})();
+if (cfg.data.length !== 2560) throw new Error(`unexpected global configuration size ${cfg.data.length}`);
+cfg.data.set(oracleAddress.toBytes(), CONFIG_ORACLE_AUTHORITY_OFFSET);
 
 const nowMs = BigInt(Date.now());
 map.set(oracleAddress.toBytes(), SOL_ENTRY + OFF_ORACLE_DATA); // oracle slot 0 = ours
@@ -161,8 +185,10 @@ for (let i = 1; i < MAX_ORACLES; i++) map.writeBigUInt64LE(0n, SOL_ENTRY + OFF_O
 mkdirSync(outDir, { recursive: true });
 const permissionFile = path.join(outDir, "oracle-permission.json");
 const mapFile = path.join(outDir, "perp-asset-map.json");
+const configFile = path.join(outDir, "global-configuration.json");
 writeAccountJson(permissionFile, permissionPda.toBase58(), permission, PERMISSION_LAMPORTS);
 writeAccountJson(mapFile, PERP_ASSET_MAP, map, lamports);
+writeAccountJson(configFile, GLOBAL_CONFIGURATION, cfg.data, cfg.lamports);
 
 // Program + programdata account overrides (byte-faithful from mainnet).
 const programFiles = [];
@@ -192,13 +218,51 @@ for (const program of PROGRAMS) {
 }
 
 console.log(`oracle authority : ${oracleAddress.toBase58()} (${keypairPath})`);
-console.log(`permission PDA   : ${permissionPda.toBase58()} (bump ${bump}, parent ${EXCHANGE_ROOT})`);
+console.log(`permission PDA   : ${permissionPda.toBase58()} (bump ${bump}, parent = config oracleAuthority = ${oracleAddress.toBase58()})`);
 console.log(`genesis accounts : ${permissionFile}`);
+console.log(`                   ${configFile} (oracleAuthority patched to the operator key)`);
 console.log(`                   ${mapFile}`);
 for (const [program, programFile, programdataAddress, programdataFile] of programFiles) {
   console.log(`                   ${programFile}`);
   console.log(`                   ${programdataFile} (programdata of ${program})`);
 }
+
+// The guardian: genesis-injected the same way, from its SBPFv3 build (the 4.4.2
+// toolchain `--arch v3` output — v0 ELFs are not deployable/executable on
+// agave 4.x). Injecting skips the deploy-time ELF validation that rejects v3
+// while SIMD-0189 is inactive (mainnet parity); execution of v3-flagged
+// programs is proven on this fork (the production Phoenix programs run).
+const repoRootForProvision = () => path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const guardianProgram = new PublicKey("3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu");
+const guardianSo = path.join(repoRootForProvision(), "program", "target", "deploy", "guardian.so");
+if (!existsSync(guardianSo)) throw new Error(`guardian build missing: ${guardianSo} (build with the 4.4.2 toolchain: cargo-build-sbf --arch v3)`);
+const guardianElf = readFileSync(guardianSo);
+if (guardianElf.readUInt32LE(48) !== 3) {
+  throw new Error("guardian.so is not an SBPFv3 build — rebuild: cargo-build-sbf --arch v3 (4.4.2 toolchain)");
+}
+const [guardianProgramdataAddress] = PublicKey.findProgramAddressSync(
+  [Buffer.from("belay-guardian-programdata"), guardianProgram.toBytes()],
+  guardianProgram,
+);
+const guardianProgramdataBytes = Buffer.alloc(45 + guardianElf.length);
+guardianProgramdataBytes.writeUInt32LE(3, 0); // UpgradeableLoaderState::ProgramData
+guardianProgramdataBytes.writeBigUInt64LE(1n, 4); // deployed at fork slot 1
+guardianProgramdataBytes[12] = 1; // upgrade authority present
+guardianProgramdataBytes.set(oracleAddress.toBytes(), 13); // upgrade authority = operator
+guardianProgramdataBytes.set(guardianElf, 45);
+const guardianProgramAccount = Buffer.alloc(36);
+guardianProgramAccount.writeUInt32LE(2, 0); // UpgradeableLoaderState::Program
+guardianProgramAccount.set(guardianProgramdataAddress.toBytes(), 4);
+const guardianProgramFile = path.join(outDir, "program-3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu.json");
+const guardianProgramdataFile = path.join(outDir, "programdata-3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu.json");
+const rent = (len) => BigInt((128 + len) * 6960);
+writeAccountJson(guardianProgramFile, guardianProgram.toBase58(), guardianProgramAccount, rent(guardianProgramAccount.length), {
+  executable: true,
+  owner: BPF_LOADER,
+});
+writeAccountJson(guardianProgramdataFile, guardianProgramdataAddress.toBase58(), guardianProgramdataBytes, rent(guardianProgramdataBytes.length), {
+  owner: BPF_LOADER,
+});
 console.log(`boot (fresh ledger required; clone list must EXCLUDE the map and the three programs):`);
 console.log(`  --account ${permissionPda.toBase58()} ${permissionFile} \\`);
 console.log(`  --account ${PERP_ASSET_MAP} ${mapFile} \\`);
@@ -206,3 +270,5 @@ for (const [program, programFile, programdataAddress, programdataFile] of progra
   console.log(`  --account ${program} ${programFile} \\`);
   console.log(`  --account ${programdataAddress} ${programdataFile} \\`);
 }
+console.log(`  --account ${guardianProgram.toBase58()} ${guardianProgramFile} \\`);
+console.log(`  --account ${guardianProgramdataAddress.toBase58()} ${guardianProgramdataFile} \\`);

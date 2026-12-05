@@ -130,7 +130,8 @@ async function readPublishSlot() {
     { encoding: "base64", dataSlice: { offset: SOL_PUBLISH_SLOT_OFFSET, length: 8 }, commitment: "confirmed" },
   ]);
   if (!info.value) throw new Error("perp asset map missing on the fork");
-  return info.value.data[0].readBigUInt64LE(0);
+  const d = Buffer.from(info.value.data[0], "base64");
+  return d.readBigUInt64LE(0);
 }
 
 async function readForkSlot() {
@@ -145,6 +146,14 @@ test("publishes_and_advances_publish_time", async () => {
 
 test("stop_freezes_publish_time", async () => {
   await ensurePusher();
+  // Live-publish precondition: the freeze proof is only meaningful against a
+  // pusher that is actually landing publishes — wait for the on-chain slot to
+  // be nonzero and advancing before stopping, so a dead pusher cannot make the
+  // equality assert hold vacuously.
+  await waitFor("on-chain publish slot live", async () => {
+    const s = await readPublishSlot();
+    return s > 0n ? s : null;
+  }, 8000);
   control("stop");
   // Wait until the pusher observed the stop and any in-flight tx landed.
   await waitFor("control state stopped", async () => readControl().state === "stopped");

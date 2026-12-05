@@ -67,8 +67,10 @@ if (!keypairPath || !existsSync(keypairPath)) {
 const oracle = Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(keypairPath, "utf8"))));
 
 const conn = new Connection(rpcUrl, "confirmed");
+// The permission parent is the config's oracleAuthority, which provision.ts
+// re-points at the operator oracle key — so both seeds are the operator key.
 const [oraclePermission] = PublicKey.findProgramAddressSync(
-  [Buffer.from("permission"), new PublicKey("GPgADQrhzGoUgLqxsZMKvSpwcLaJFVTq6gEixKhmcwpm").toBytes(), oracle.publicKey.toBytes()],
+  [Buffer.from("permission"), oracle.publicKey.toBytes(), oracle.publicKey.toBytes()],
   new PublicKey(PHOENIX_PROGRAM_ID),
 );
 
@@ -100,8 +102,11 @@ function writeControl(patch) {
 
 async function readPublishSlot() {
   const info = await conn.getAccountInfo(new PublicKey(PERP_ASSET_MAP), { dataSlice: { offset: SOL_PUBLISH_SLOT_OFFSET, length: 8 }, commitment: "confirmed" });
-  if (!info?.value) return null;
-  return info.value.data.readBigUInt64LE(0);
+  if (!info) return null;
+  // web3.js decodes base64 into a Buffer; guard for the raw tuple shape too.
+  const raw = info.data;
+  const d = Buffer.isBuffer(raw) ? raw : Buffer.from(raw[0], "base64");
+  return d.readBigUInt64LE(0);
 }
 
 async function publishOnce() {
