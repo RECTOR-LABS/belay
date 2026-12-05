@@ -1,0 +1,208 @@
+// Oracle pusher provisioning for the lab fork (Task 13, G-7 instrument).
+//
+// MEASURED (2026-12-05, live fork + mainnet): the fork's oracle surface is the
+// Phoenix perp asset map; fresh prices + publish slots are written via
+// updateOraclePricesWithOrdering (disc a4000efa3ac61918) signed by an oracle
+// registered in the map's per-entry oracle_data. Production's five oracle
+// signers hold PermissionAccounts derived as PDA(["permission", parent, signer])
+// with the oracle bit (permission bits = 1, actions = -1). Their parent
+// (8wTcJdg4…) and their ed25519 keys are unheld, so the cloned fork cannot
+// accept updates from any key we hold. The lab answer (rulings §C Task 12,
+// parent-authorized): the fork re-creates its OWN oracle permission from an
+// operator-held keypair, parented by the cloned exchange root GPgADQ… (the
+// parent is only a PDA seed + account field; no root signature is needed for a
+// genesis account override), and overrides two accounts at validator genesis
+// via `--account` (silently ignored unless the ledger is fresh — wipe first):
+//
+//   1. the oracle permission account  PDA(["permission", GPgADQ, <oracle>])
+//   2. the perp asset map, with SOL's oracle slot 0 re-pointed to the operator
+//      key (and the four dead production oracle slots zeroed — the entry's
+//      min_oracle_responses is already 1, measured)
+//
+// Everything this script writes lives OUTSIDE the repo: the keypair in the
+// per-repo secret store (~/Documents/secret/belay/), the genesis account JSONs
+// under ~/.local/share/belay-fork/accounts/. It touches the running fork only
+// by READING its cloned map when FORK_MAINNET_RPC_URL is unset.
+//
+// Usage:  node --experimental-strip-types infra/fork/pyth-pusher/provision.ts
+// Env:    ORACLE_PUSHER_KEYPAIR (keypair path; default secret-store path)
+//         FORK_MAINNET_RPC_URL  (clone source for the map bytes; else the
+//         running fork at FORK_RPC_URL, default http://127.0.0.1:8899)
+// Output: the two genesis account files + the exact --account lines for boot.
+import { createRequire } from "node:module";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+
+const require = createRequire(import.meta.url);
+const { Keypair, PublicKey } = require("@solana/web3.js");
+
+const PHOENIX_PROGRAM_ID = "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih";
+const PERP_ASSET_MAP = "2nHGAaEw3D5dd4hVueaUNoygkQFmoeKqRQWnSPqSMFUC";
+// Cloned exchange root authority (Task 12 clone list; Probe-0 CONFIRMED).
+const EXCHANGE_ROOT = "GPgADQrhzGoUgLqxsZMKvSpwcLaJFVTq6gEixKhmcwpm";
+// The three cloned programs must ride in as genesis account overrides too:
+// agave 3.1.10's genesis loaders (--clone-upgradeable-program AND
+// --upgradeable-program) write programdata with deployment slot 0 and every
+// invocation then fails `Program is not deployed` — measured 2026-12-05 on
+// this fork (mainnet programdata carries the real deployment slot; the
+// byte-faithful override keeps it). The guardian deploys post-boot via the
+// CLI, whose deploy path writes a live slot.
+const PROGRAMS = [
+  "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih", // Phoenix Eternal
+  "RiSeVw3ZjNfsaXPRb4mgaqYaEEt41pNNJoDvVh7pgQj", // Hawkeye
+  "F1ightu9cujFYo34k9CabifLrJT8qzfDVM2Q7BqhJn2W", // Flight
+];
+const BPF_LOADER = "BPFLoaderUpgradeab1e11111111111111111111111";
+// PermissionAccount layout (phoenix-rise-accounts 0.17, repr(C), 168 B):
+// discriminant u64 | authority [8..40) | user [40..72) | bump @72 |
+// permission u64 [80..88) | expires i64 [88..96) | num_signer_actions i64 [96..104).
+const PERMISSION_DISCRIMINANT = Buffer.from("b4ac6dd781a56126", "hex");
+const PERMISSION_BITS_ORACLE = 1n; // production oracle permission bits, measured
+const PERMISSION_ACTIONS_UNLIMITED = -1n;
+const PERMISSION_LAMPORTS = 2060160n; // rent-exempt 168 B, measured on the fork
+
+// Production geometry of the perp asset map (measured): 48-byte header +
+// 1024 fixed 1584-byte entries; SOL is entry 0 on the production map.
+const SOL_ENTRY = 48;
+// Within an entry (SequenceNumber = 16 B, MarkPrice = 872 B, offsets measured
+// against live bytes on the fork): mark price TicksAtSlot @+32,
+// last_exchange_spot_price [TicksAtSlot;5] @+48, last_exchange_perp_price @+184,
+// oracle_data [5 × (pubkey 32 + divergence u8 + pad 7)] @+624,
+// oracle_last_updated_timestamps [u64;5] @+864, min_oracle_responses @+826.
+const OFF_SPOT = 48;
+const OFF_PERP = 184;
+const OFF_ORACLE_DATA = 624;
+const OFF_ORACLE_TS = 864;
+const MAX_ORACLES = 5;
+
+const keypairPath =
+  process.env.ORACLE_PUSHER_KEYPAIR ||
+  path.join(homedir(), "Documents", "secret", "belay", "belay-fork-oracle-authority.json");
+const outDir = path.join(homedir(), ".local", "share", "belay-fork", "accounts");
+
+const rpc = (method, params) =>
+  fetch(process.env.FORK_MAINNET_RPC_URL || process.env.FORK_RPC_URL || "http://127.0.0.1:8899", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  }).then((r) => r.json());
+
+async function fetchMap() {
+  const j = await rpc("getAccountInfo", [PERP_ASSET_MAP, { encoding: "base64" }]);
+  if (!j.result?.value) throw new Error(`perp asset map not found on ${j.result ? "rpc" : "rpc (no value)"}`);
+  return {
+    data: Buffer.from(j.result.value.data[0], "base64"),
+    lamports: BigInt(j.result.value.lamports),
+  };
+}
+
+function loadOrCreateOracleKeypair() {
+  if (existsSync(keypairPath)) {
+    return Keypair.fromSecretKey(new Uint8Array(JSON.parse(require("node:fs").readFileSync(keypairPath, "utf8"))));
+  }
+  const kp = Keypair.generate();
+  mkdirSync(path.dirname(keypairPath), { recursive: true });
+  // solana-keygen format (64-byte secret array) so the CLI can read it too.
+  writeFileSync(keypairPath, JSON.stringify(Array.from(kp.secretKey)));
+  console.log(`generated oracle authority keypair: ${keypairPath}`);
+  return kp;
+}
+
+function writeAccountJson(file, address, data, lamports, { executable = false, owner = PHOENIX_PROGRAM_ID } = {}) {
+  // The CLI dump schema carries rentEpoch = u64::MAX, which JSON.stringify
+  // cannot express natively (BigInt throws; Number loses precision) — splice
+  // the exact integer literal into the serialized form.
+  const json = {
+    pubkey: address,
+    account: {
+      lamports: Number(lamports),
+      data: [data.toString("base64"), "base64"],
+      owner,
+      executable,
+      rentEpoch: "u64max",
+      space: data.length,
+    },
+  };
+  writeFileSync(
+    file,
+    JSON.stringify(json, null, 2).replace('"rentEpoch": "u64max"', '"rentEpoch": 18446744073709551615'),
+  );
+}
+
+const oracle = loadOrCreateOracleKeypair();
+const oracleAddress = new PublicKey(oracle.publicKey.toBytes());
+const [permissionPda, bump] = PublicKey.findProgramAddressSync(
+  [Buffer.from("permission"), new PublicKey(EXCHANGE_ROOT).toBytes(), oracleAddress.toBytes()],
+  new PublicKey(PHOENIX_PROGRAM_ID),
+);
+
+const permission = Buffer.alloc(168);
+PERMISSION_DISCRIMINANT.copy(permission, 0);
+permission.set(new PublicKey(EXCHANGE_ROOT).toBytes(), 8);
+permission.set(oracleAddress.toBytes(), 40);
+permission[72] = bump;
+permission.writeBigUInt64LE(PERMISSION_BITS_ORACLE, 80);
+permission.writeBigInt64LE(0n, 88); // never expires
+permission.writeBigInt64LE(PERMISSION_ACTIONS_UNLIMITED, 96);
+
+const { data: map, lamports } = await fetchMap();
+if (map.length !== 1622064) throw new Error(`unexpected map size ${map.length}`);
+if (map.readUInt8(SOL_ENTRY + 826) !== 1) throw new Error("SOL min_oracle_responses is not 1 — revisit the patch plan");
+
+const nowMs = BigInt(Date.now());
+map.set(oracleAddress.toBytes(), SOL_ENTRY + OFF_ORACLE_DATA); // oracle slot 0 = ours
+map.fill(0, SOL_ENTRY + OFF_ORACLE_DATA + 40, SOL_ENTRY + OFF_ORACLE_DATA + 40 * MAX_ORACLES); // dead slots out
+map.fill(0, SOL_ENTRY + OFF_PERP, SOL_ENTRY + OFF_PERP + 16 * MAX_ORACLES); // perp slots reset
+map.fill(0, SOL_ENTRY + OFF_SPOT, SOL_ENTRY + OFF_SPOT + 16 * MAX_ORACLES); // spot slots reset
+map.writeBigUInt64LE(nowMs, SOL_ENTRY + OFF_ORACLE_TS); // ts[0] = now, so the first update's walk stays cheap
+for (let i = 1; i < MAX_ORACLES; i++) map.writeBigUInt64LE(0n, SOL_ENTRY + OFF_ORACLE_TS + i * 8);
+
+mkdirSync(outDir, { recursive: true });
+const permissionFile = path.join(outDir, "oracle-permission.json");
+const mapFile = path.join(outDir, "perp-asset-map.json");
+writeAccountJson(permissionFile, permissionPda.toBase58(), permission, PERMISSION_LAMPORTS);
+writeAccountJson(mapFile, PERP_ASSET_MAP, map, lamports);
+
+// Program + programdata account overrides (byte-faithful from mainnet).
+const programFiles = [];
+for (const program of PROGRAMS) {
+  const prog = await rpc("getAccountInfo", [program, { encoding: "base64" }]);
+  if (!prog.result?.value) throw new Error(`program ${program} not found on the source rpc`);
+  const progData = Buffer.from(prog.result.value.data[0], "base64");
+  const programdataAddress = new PublicKey(progData.subarray(4, 36)).toBase58();
+  const pd = await rpc("getAccountInfo", [programdataAddress, { encoding: "base64" }]);
+  if (!pd.result?.value) throw new Error(`programdata ${programdataAddress} not found on the source rpc`);
+  const pdData = Buffer.from(pd.result.value.data[0], "base64");
+  // The loader reads the programdata deployment slot: 0 means "not deployed"
+  // and a slot above the fork's clock means "not yet deployed" (the mainnet
+  // slot is astronomically ahead of a fresh fork) — measured live 2026-12-05.
+  // Rewind it to the fork's first slot; every other byte stays mainnet-faithful.
+  pdData.writeBigUInt64LE(1n, 4);
+  const programFile = path.join(outDir, `program-${program}.json`);
+  const programdataFile = path.join(outDir, `programdata-${program}.json`);
+  writeAccountJson(programFile, program, progData, BigInt(prog.result.value.lamports), {
+    executable: prog.result.value.executable === true,
+    owner: BPF_LOADER,
+  });
+  writeAccountJson(programdataFile, programdataAddress, pdData, BigInt(pd.result.value.lamports), {
+    owner: BPF_LOADER,
+  });
+  programFiles.push([program, programFile, programdataAddress, programdataFile]);
+}
+
+console.log(`oracle authority : ${oracleAddress.toBase58()} (${keypairPath})`);
+console.log(`permission PDA   : ${permissionPda.toBase58()} (bump ${bump}, parent ${EXCHANGE_ROOT})`);
+console.log(`genesis accounts : ${permissionFile}`);
+console.log(`                   ${mapFile}`);
+for (const [program, programFile, programdataAddress, programdataFile] of programFiles) {
+  console.log(`                   ${programFile}`);
+  console.log(`                   ${programdataFile} (programdata of ${program})`);
+}
+console.log(`boot (fresh ledger required; clone list must EXCLUDE the map and the three programs):`);
+console.log(`  --account ${permissionPda.toBase58()} ${permissionFile} \\`);
+console.log(`  --account ${PERP_ASSET_MAP} ${mapFile} \\`);
+for (const [program, programFile, programdataAddress, programdataFile] of programFiles) {
+  console.log(`  --account ${program} ${programFile} \\`);
+  console.log(`  --account ${programdataAddress} ${programdataFile} \\`);
+}
