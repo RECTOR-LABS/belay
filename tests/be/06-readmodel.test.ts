@@ -316,6 +316,33 @@ test("refusals_are_network_scoped_and_render_the_s8_item", async () => {
   assert.ok(typeof parsed[0].at === "string");
 });
 
+test("malformed_events_cursor_is_400_not_500", async () => {
+  const db = await freshDb();
+  await seedPolicy(db);
+  const rm = fixtureDeps(db);
+  // §8.1 class (i): malformed input is 4xx — never an uncaught 500.
+  for (const cursor of ["garbage", "notanint:1", "310000130:"]) {
+    const res = await rm.events(POLICY, cursor, 10);
+    assert.equal(res.status, 400, `cursor=${cursor}`);
+    const body = await res.json();
+    assert.equal(body.error, "bad_request");
+    assert.equal(body.detail, "malformed cursor");
+  }
+  // A well-formed cursor is not rejected by the guard.
+  await seedEvent(db, {
+    eventId: "OrderSig2222:1",
+    signature: "OrderSig2222222222222222222222222222222222222",
+    ixIndex: 1,
+    slot: 310000160,
+    kind: "OrderSettled",
+    payloadJson: { event: "OrderSettled", outcome: "unknown" },
+  });
+  const res = await rm.events(POLICY, "310000140:Refusa1Sig1:2", 10);
+  assert.equal(res.status, 200);
+  const parsed = Schemas.events.parse(await res.json());
+  assert.deepEqual(parsed.events.map((e) => e.slot), [310000160]);
+});
+
 test("missing_policy_param_is_400_and_unknown_policy_is_404", async () => {
   const db = await freshDb();
   const rm = fixtureDeps(db);

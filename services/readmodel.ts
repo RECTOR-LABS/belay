@@ -278,6 +278,16 @@ export function createReadModel(deps: ReadModelDeps): ReadModel {
     /** GET /api/events → {events[], nextCursor}; slot-ordered keyset pages. */
     async events(policy: string, cursor: string | null, limit: number) {
       if (!policy) return badRequest("policy query parameter is required");
+      if (cursor !== null) {
+        // §8.1 class (i): a malformed cursor is malformed INPUT — 400, never
+        // an uncaught 500 from ledger.page. Same `${slot}:${eventId}` shape
+        // the keyset page produces (ledger.page throws the same rule; this
+        // check only moves it to the boundary).
+        const idx = cursor.indexOf(":");
+        const slot = idx < 0 ? NaN : Number(cursor.slice(0, idx));
+        const eventId = idx < 0 ? "" : cursor.slice(idx + 1);
+        if (!Number.isInteger(slot) || !eventId) return badRequest("malformed cursor");
+      }
       const clamped = Math.min(Math.max(Math.floor(limit) || 50, 1), 200);
       const page = await ledgerRead.page(policy, cursor, clamped, DEFAULT_NETWORK);
       // Kinds are the closed LedgerKind union (Task 5 ingest only writes
