@@ -9,3 +9,8 @@ dist/
 coverage/
 .worktrees/
 .superpowers/
+
+# Anchor / Solana build artifacts
+target/
+.anchor/
+.cache/

@@ -1,0 +1,14 @@
+{
+  "name": "belay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "@ellipsis-labs/rise": "0.13.0",
+    "@solana/web3.js": "^1.98.4",
+    "litesvm": "^1.6.3"
+  }
+}

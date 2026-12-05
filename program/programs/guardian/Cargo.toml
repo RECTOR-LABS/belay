@@ -1,0 +1,27 @@
+[package]
+name = "guardian"
+version = "0.1.0"
+description = "Belay Guardian: agent-scoped, zero-custody on-chain trade mandate for Phoenix perps"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "guardian"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+anchor-lang = "1.0.2"
+phoenix-rise = { version = "0.17.0", default-features = false, features = ["cpi"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
