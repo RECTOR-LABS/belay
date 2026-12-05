@@ -73,7 +73,7 @@ export function createLedger(db: Db) {
           digestSha256: event.digestSha256,
           network: event.network ?? DEFAULT_NETWORK,
         })
-        .onConflictDoNothing({ target: events.eventId })
+        .onConflictDoNothing()
         .returning();
       return inserted.length > 0;
     },

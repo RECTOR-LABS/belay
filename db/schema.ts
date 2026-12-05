@@ -18,6 +18,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
 } from "drizzle-orm/pg-core";
 
 // §4 `policy` entity (table pluralized: policies).
@@ -47,20 +48,27 @@ export const policies = pgTable("policies", {
 // §4 `event` (ledger) entity. `policy_pda` is carried per row so §8
 // `GET /api/events?policy=` filters and fork/mainnet data stay unmixable
 // (§9 fork-RPC targeting).
-export const events = pgTable("events", {
-  eventId: text("event_id").primaryKey(), // UNIQUE = (signature, ix_index)
-  signature: text("signature").notNull(),
-  ixIndex: integer("ix_index").notNull(),
-  policyPda: text("policy_pda").notNull(),
-  kind: text("kind").notNull(), // enum arrives with Task 5
-  payloadJson: jsonb("payload_json").notNull(),
-  digestSha256: text("digest_sha256").notNull(),
-  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
-  network: text("network").notNull(),
-  slot: bigint("slot", { mode: "number" }).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const events = pgTable(
+  "events",
+  {
+    eventId: text("event_id").primaryKey(), // UNIQUE = (signature, ix_index)
+    signature: text("signature").notNull(),
+    ixIndex: integer("ix_index").notNull(),
+    policyPda: text("policy_pda").notNull(),
+    kind: text("kind").notNull(), // enum arrives with Task 5
+    payloadJson: jsonb("payload_json").notNull(),
+    digestSha256: text("digest_sha256").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    network: text("network").notNull(),
+    slot: bigint("slot", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  // Layer-1 identity (signature, ix_index) enforced at the DB level, scoped
+  // by network: a fork replays mainnet transactions, so the same signature
+  // legitimately exists on both networks — the pair is unique per network.
+  (t) => [unique("events_network_signature_ix_unique").on(t.network, t.signature, t.ixIndex)],
+);
 
 // §4 `refusal` entity — refusals are first-class product data (FR-14).
 export const refusals = pgTable("refusals", {
@@ -77,18 +85,25 @@ export const refusals = pgTable("refusals", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// §4 `snapshot` entity — day-baseline candidates (S-11).
-export const snapshots = pgTable("snapshots", {
-  policyPda: text("policy_pda").notNull(),
-  equityUsdCents: bigint("equity_usd_cents", { mode: "number" }).notNull(),
-  takenAt: timestamp("taken_at", { withTimezone: true }).notNull(),
-  writer: text("writer").notNull(), // order_path | keeper | owner
-  signature: text("signature").notNull(),
-  network: text("network").notNull(),
-  slot: bigint("slot", { mode: "number" }).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+// §4 `snapshot` entity — day-baseline candidates (S-11). Equity at a slot is
+// single-valued, so (network, policy_pda, slot, writer) is the dedupe key:
+// at-least-once retries and keeper re-runs no-op instead of duplicating
+// baseline candidates.
+export const snapshots = pgTable(
+  "snapshots",
+  {
+    policyPda: text("policy_pda").notNull(),
+    equityUsdCents: bigint("equity_usd_cents", { mode: "number" }).notNull(),
+    takenAt: timestamp("taken_at", { withTimezone: true }).notNull(),
+    writer: text("writer").notNull(), // order_path | keeper | owner
+    signature: text("signature").notNull(),
+    network: text("network").notNull(),
+    slot: bigint("slot", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("snapshots_network_policy_slot_writer_unique").on(t.network, t.policyPda, t.slot, t.writer)],
+);
 
 // §4 `order_record` entity. A8: cancel rows carry sentinel side `Long` /
 // notional 0 — consumers key by `risk_class`, never derive from side.

@@ -9,7 +9,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { createLedger, createCursors } from "../../db/repos/ledger.ts";
-import { events } from "../../db/schema.ts";
+import { events, snapshots } from "../../db/schema.ts";
 import { count, eq } from "drizzle-orm";
 
 async function freshDb() {
@@ -45,6 +45,32 @@ test("insert_is_idempotent", async () => {
   assert.equal(second, false, "duplicate event_id is a no-op (A-1)");
   const [{ n }] = await db.select({ n: count() }).from(events);
   assert.equal(n, 1);
+
+  // Layer-1 identity is DB-enforced per network: same (network, signature,
+  // ix_index) with a different event_id encoding still no-ops (F1).
+  const reencoded = await ledger.insert(
+    forkEvent({ eventId: "diff-encoding-same-identity" }),
+  );
+  assert.equal(reencoded, false, "conflict on (network, signature, ix_index)");
+  const [{ n: n2 }] = await db.select({ n: count() }).from(events);
+  assert.equal(n2, 1);
+});
+
+test("snapshot_write_is_idempotent", async () => {
+  const db = await freshDb();
+  const row = {
+    policyPda: "policy1",
+    equityUsdCents: 123_456,
+    takenAt: new Date("2026-12-05T00:00:00Z"),
+    writer: "keeper",
+    signature: "sigSnap",
+    network: FORK,
+    slot: 900,
+  };
+  await db.insert(snapshots).values(row).onConflictDoNothing();
+  await db.insert(snapshots).values(row).onConflictDoNothing(); // retried write
+  const rows = await db.select().from(snapshots);
+  assert.equal(rows.length, 1, "one baseline candidate per (network, policy, slot, writer)");
 });
 
 test("network_field_unmixes_rows", async () => {

@@ -1,0 +1,2 @@
+ALTER TABLE "events" ADD CONSTRAINT "events_network_signature_ix_unique" UNIQUE("network","signature","ix_index");--> statement-breakpoint
+ALTER TABLE "snapshots" ADD CONSTRAINT "snapshots_network_policy_slot_writer_unique" UNIQUE("network","policy_pda","slot","writer");
