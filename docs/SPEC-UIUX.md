@@ -265,7 +265,7 @@ One easing `cubic-bezier(0.2, 0, 0, 1)`; transform/opacity only; every animation
 | Tripwire banner | "The venue's price feed looks stale or diverged. belay refuses new risk until it recovers. Reduce-only, cancel and close stay available." |
 | Tripwire footnote | "What Phoenix itself accepts under a stale feed is not verified. Your exits through belay are." |
 | Agreement "disagrees" | "belay's margin read disagrees with Phoenix's: {belay} vs {venue} at slot {s}. Showing both — no blended number." |
-| Refusal row | "{plain words}. Reason: {typed enum}. Details." — e.g. "Refused: 10× exceeds the 5× cap. Reason: `MaxLeverageExceeded`. Details." |
+| Refusal row | "{plain words}. Reason: {typed enum}. Details." — e.g. "Refused: 10× exceeds the 5× cap. Reason: `LeverageCapExceeded`. Details." |
 | Fill row | "Filled {size} {market} {side} at {price} · slot {s} · signature." |
 | Kill switch confirm | "Stop the agent? It will be refused entirely. Your wallet is unaffected. (1 signature)" |
 | Revoke confirm | "Remove the guardian? Your wallet becomes authority again; the agent key is dead for this account. (1 signature)" |
@@ -302,7 +302,7 @@ Carried decisions (PRD §12) with UI consequences; UI-specific ones below. None 
 
 | # | Item | Why unverified | Resolution path |
 |---|---|---|---|
-| V-1 | Measured contrast ratios for the recommended OKLCH tokens | Values are computed targets, not measured pairs | Automated axe/contrast CI gate at implementation; adjust lightness, never roles |
-| V-2 | shadcn `new-york-v4` inventory beyond the verified set (`button`, `chart`, `sidebar`) | 06 stack-fit note: registry naming beyond fetched JSON unverified | Confirm at scaffold time; fallback is the verified `new-york` style |
-| V-3 | Phoenix/Ellipsis Labs attribution preferences | No brand guide read; only MIT Rise SDK and public docs | Text-only attribution (§7) needs no mark; confirm before any logo use |
-| V-4 | Phone-viewport behaviour of the reference patterns | No candidate captured on a phone (06 evidence note); our mobile-first single column is a design decision, not an observed pattern | Playwright mobile snapshots during the build |
+| UV-1 | Measured contrast ratios for the recommended OKLCH tokens | Values are computed targets, not measured pairs | Automated axe/contrast CI gate at implementation; adjust lightness, never roles |
+| UV-2 | shadcn `new-york-v4` inventory beyond the verified set (`button`, `chart`, `sidebar`) | 06 stack-fit note: registry naming beyond fetched JSON unverified | Confirm at scaffold time; fallback is the verified `new-york` style |
+| UV-3 | Phoenix/Ellipsis Labs attribution preferences | No brand guide read; only MIT Rise SDK and public docs | Text-only attribution (§7) needs no mark; confirm before any logo use |
+| UV-4 | Phone-viewport behaviour of the reference patterns | No candidate captured on a phone (06 evidence note); our mobile-first single column is a design decision, not an observed pattern | Playwright mobile snapshots during the build |

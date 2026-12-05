@@ -160,7 +160,7 @@ Units: USD to the cent; prices at venue precision; durations in seconds in code 
 | StaleBaseline | If the newest pre-midnight snapshot is older than 60 minutes, risk-increasing orders fail closed with `StaleBaseline`; reduce-only, cancel and close remain available; the Owner refreshes with one signature. A post-midnight snapshot is never used as the baseline. An overnight move between the last snapshot and midnight is measured from that snapshot, never from a lazily rolled value. |
 | Auto-close at limit | Owner-set toggle, default off. When on, anyone may call `trip_close` while `D ≥ daily_loss_limit_usd` holds on-chain: a reduce-only market close bounded by `max_slippage_bp`. Gaps, halted markets and oracle bands can make the close land beyond the limit — the UI says so. A real cap exists only through this toggle. |
 | Venue tripwire | Oracle stale (`oraclePriceSlot` older than `tripwire_stale_slots`) or diverged (`|oracle − mark| / mark > tripwire_divergence_bp`) → policy state `reduce_only`. Under a stale oracle it is **our** policy program that refuses risk-increasing orders (typed error, before any CPI), while its own permissionless reduce-only, cancel and close paths stay available. What Phoenix itself accepts under a stale oracle is UNKNOWN — the perps program is closed and the local `phoenix-v1` clone is the old spot DEX (not evidence). This is a recorded G-7 finding, measured on the fork and specified in SPEC-BE §13; no venue-side stale-oracle behaviour is ever asserted. Exits under a stale oracle are scoped to our program's permissionless surface. Phoenix price validation is exercised in the fresh case only. |
-| Rope | The Owner-visible budget in the UI: leverage cap, allowed markets, daily loss limit (plus the auto-close toggle and slippage cap). Copy rule: "stops adding risk after $X lost today", never "lose at most $X". |
+| Rope | The Owner-visible budget in the UI: leverage cap, allowed markets, daily loss limit (plus the auto-close toggle and slippage cap). Copy rule: "stops adding risk after $X lost today", never "lose at most $X". Mandate shorthand "2% daily loss" is computed once at arm time as 2% of baseline equity and frozen into `daily_loss_limit_usd`; the rope displays USD only. |
 | What-if line | Computed from the account's actual positions (entry, size, collateral, liquidation price) by these formulas, displayed with its assumptions and labelled modelled; no illustrative numbers in product copy (S-10). |
 
 Assumptions published with any modelled number: margin read source (`hawkeye::ViewMargin`), mark/oracle reference and slot, snapshot timestamp. Every displayed number carries its as-of.
@@ -265,6 +265,8 @@ The frozen judge path **is** the storyboard spine; beats, screen content and ass
 
 Fork-only bonus beat if time remains: Pyth pusher stopped → next risk-increasing order refused by the tripwire; resumed → restored.
 
+Note on "two signatures" (the 3× fill): the agent key signs the order intent (fee payer/order signer) and the policy PDA co-signs the CPI into Phoenix as `position_authority` — both signatures are on the one landed transaction.
+
 ## 16. Build-window sequence and descope order
 
 Deadline: 2026-12-08 21:00 UTC (4:00 pm ET). Order is risk-front-loaded; each stage ends with its gate green.
@@ -318,13 +320,13 @@ Deadline: 2026-12-08 21:00 UTC (4:00 pm ET). Order is risk-front-loaded; each st
 
 | # | Item | Why unverified | Resolution path |
 |---|---|---|---|
-| U-1 | PDA as `position_authority` signing Phoenix order CPIs **on mainnet** | Docs show the path; only the program-owned-authority variant is proven locally (`tilt`, demo network); the mainnet `close-position-and-withdraw` program is the existence proof, not our path | Stage 1 G-2 on the fork, then mainnet stretch |
-| U-2 | Phoenix oracle vendor | `03` A5: "vendor not named in the docs read" | Day-1: read the on-chain oracle account on the fork; tripwire keys off `oraclePriceSlot`, which is verified |
-| U-3 | Exact divergence threshold (`tripwire_divergence_bp`) for "healthy" | Chosen default, not measured | Calibrate against live `marketStatsV2` spread in Stage 5 |
-| U-4 | Flight fee accrual to a CPI program in practice | Documented capability (G-3), no third-party proof found | Stage 3 fill on the fork |
-| U-5 | Phoenix REST/WS numeric rate limits | Not published; "authenticated sessions receive higher API limits" (P12) | Probe during Stage 1; budget conservative subscriptions |
-| U-6 | Vercel Daemon behaviour under deploy churn for the subscriber | Beta; SIGTERM 30 s, replaced at any time (05 §10.6) | Cursor-resume + reconnect test in Stage 7 |
-| U-7 | Phoenix's own acceptance of orders under a stale oracle | The perps program is closed; the local `phoenix-v1` clone is the old spot DEX (not evidence). Only our program's stale-oracle refusal is specified | G-7 finding measured on the fork; written into SPEC-BE §13 |
+| DU-1 | PDA as `position_authority` signing Phoenix order CPIs **on mainnet** | Docs show the path; only the program-owned-authority variant is proven locally (`tilt`, demo network); the mainnet `close-position-and-withdraw` program is the existence proof, not our path | Stage 1 G-2 on the fork, then mainnet stretch |
+| DU-2 | Phoenix oracle vendor | `03` A5: "vendor not named in the docs read" | Day-1: read the on-chain oracle account on the fork; tripwire keys off `oraclePriceSlot`, which is verified |
+| DU-3 | Exact divergence threshold (`tripwire_divergence_bp`) for "healthy" | Chosen default, not measured | Calibrate against live `marketStatsV2` spread in Stage 5 |
+| DU-4 | Flight fee accrual to a CPI program in practice | Documented capability (G-3), no third-party proof found | Stage 3 fill on the fork |
+| DU-5 | Phoenix REST/WS numeric rate limits | Not published; "authenticated sessions receive higher API limits" (P12) | Probe during Stage 1; budget conservative subscriptions |
+| DU-6 | Vercel Daemon behaviour under deploy churn for the subscriber | Beta; SIGTERM 30 s, replaced at any time (05 §10.6) | Cursor-resume + reconnect test in Stage 7 |
+| DU-7 | Phoenix's own acceptance of orders under a stale oracle | The perps program is closed; the local `phoenix-v1` clone is the old spot DEX (not evidence). Only our program's stale-oracle refusal is specified | G-7 finding measured on the fork; written into SPEC-BE §13 |
 
 ## 19. Measurable definition of done (mandatory submission gate)
 

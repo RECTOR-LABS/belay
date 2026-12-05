@@ -161,7 +161,7 @@ Legend: **PROMOTE-TO-GOAL** in-slice · **KEEP-OUT** never · **HACKATHON-ONLY**
 
 ## 8. Success metrics
 
-**Correctness gates (binary, before anything else counts):** G-1…G-7 each pass or the slice is not done; every S-1…S-9 invariant has its negative test green in CI; G-5 agreement within the tolerance SPEC-BE freezes; the frozen judge path records end to end on the fork in one take.
+**Correctness gates (binary, before anything else counts):** G-1…G-7 each pass or the slice is not done; every S-1…S-11 invariant has its negative test green in CI; G-5 agreement within the tolerance SPEC-BE freezes; the frozen judge path records end to end on the fork in one take.
 
 **Demo/submission gates:** live labelled-fork demo URL a stranger can open; pitch ≤ 3:00 and technical ≤ 5:00 recorded ≥ 12 h before deadline; About 600–900 words with "What is live / what is not"; refusal receipts the judge can click; test counts published, none invented.
 
@@ -190,8 +190,8 @@ Legend: **PROMOTE-TO-GOAL** in-slice · **KEEP-OUT** never · **HACKATHON-ONLY**
 
 | # | Item | Where carried | Resolution path |
 |---|---|---|---|
-| U-1 | Solflare Notifications docs access and latency (reported 404s) | §9 risks (Solflare row); §12 decision 6 | Re-verified before any Phase 1 claim; Telegram/Discord in-slice |
-| U-2 | Phoenix-side stale-oracle behavior — what the venue itself accepts is undocumented; phoenix-v1 clone is the old spot DEX, not evidence | §5 rule for the demo; §9 risks (venue stale-oracle row) | Recorded G-7 finding measured on the fork; written into SPEC-BE §13 |
+| PU-1 | Solflare Notifications docs access and latency (reported 404s) | §9 risks (Solflare row); §12 decision 6 | Re-verified before any Phase 1 claim; Telegram/Discord in-slice |
+| PU-2 | Phoenix-side stale-oracle behavior — what the venue itself accepts is undocumented; phoenix-v1 clone is the old spot DEX, not evidence | §5 rule for the demo; §9 risks (venue stale-oracle row) | Recorded G-7 finding measured on the fork; written into SPEC-BE §13 |
 
 ---
 

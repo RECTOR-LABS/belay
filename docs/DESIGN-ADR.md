@@ -53,7 +53,7 @@ The frozen scope lock every ADR below is measured against:
 2. **Writes:** CPI through **`phoenix-rise` 0.17.0** (Rust facade, `default-features = false, features = ["cpi"]`) inside the Anchor program; **`@ellipsis-labs/rise` 0.13.0** (npm, MIT) serves the TypeScript clients and tests. These are **two artifacts, not one and not a contradiction**: npm 0.13.0 and crates 0.17.0, both released 2026-12-04 (`11-write-paths-and-hooks.md` §4.3 P27; `04` L106). No doc may flag one "conflicting" pin; SPEC-BE pins the crate for the program and the npm SDK for TS clients/tests. Return data is decoded with the SDK decoder and authenticated against the Hawkeye return-data program id `RiSeVw3ZjNfsaXPRb4mgaqYaEEt41pNNJoDvVh7pgQj` (S-4).
 3. **Fills:** Flight builder codes route fills and accrue the builder fee to the policy program (G-3) — the monetisation lane and demo beat at 1:30–2:10.
 
-**Consequences.** The Daemon becomes a load-bearing component with cursor-resume reconnect before `maxDuration` (800 s on Pro) and slot-guarded writes; nothing in function memory. The 0.x SDK is a churn risk acknowledged in the judge-sim EXEC score; it is mitigated by LiteSVM fixtures with the real Phoenix binaries, not by version improvisation. Rate limits are unpublished ([UNVERIFIED] U-5): one shared subscription per tracked account, fan-out locally, conservative budgets.
+**Consequences.** The Daemon becomes a load-bearing component with cursor-resume reconnect before `maxDuration` (800 s on Pro) and slot-guarded writes; nothing in function memory. The 0.x SDK is a churn risk acknowledged in the judge-sim EXEC score; it is mitigated by LiteSVM fixtures with the real Phoenix binaries, not by version improvisation. Rate limits are unpublished ([UNVERIFIED] UA-5): one shared subscription per tracked account, fan-out locally, conservative budgets.
 
 **Alternatives.**
 - *REST polling only:* loses the ~2 s freshness the tripwire staleness check needs and burns rate budget on identical snapshots — refused for the subscriber; REST retained for snapshots and the agreement check.
@@ -276,7 +276,7 @@ The four decisions pre-loaded by contract §7B, each with its recommended defaul
 
 | # | Item | Why unverified | Resolution path |
 |---|---|---|---|
-| U-A1 | Phoenix's own acceptance of orders under a stale oracle | Perps program closed; local `phoenix-v1` clone is the old spot DEX (not evidence) | G-7 finding measured on the fork; written into SPEC-BE §13; never asserted (inherited from DESIGN U-7) |
+| U-A1 | Phoenix's own acceptance of orders under a stale oracle | Perps program closed; local `phoenix-v1` clone is the old spot DEX (not evidence) | G-7 finding measured on the fork; written into SPEC-BE §13; never asserted (inherited from DESIGN UA-7) |
 | U-A2 | Flight fee accrual to a CPI program in practice | Documented capability, no third-party proof | Stage 3 fill on the fork (G-3) |
 | U-A3 | Phoenix REST/WS numeric rate limits | Not published | Probe during Stage 1; conservative budgets (ADR-3) |
 | U-A4 | PDA as `position_authority` signing CPIs on mainnet | Docs show the path; only program-owned variants proven locally | G-2 on the fork, then the stretch |

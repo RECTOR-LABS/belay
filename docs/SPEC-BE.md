@@ -139,7 +139,7 @@ Units: USD to the cent; prices at venue precision; durations in seconds in code 
 | StaleBaseline | If the newest pre-midnight snapshot is older than 60 minutes, risk-increasing orders fail closed with `StaleBaseline`; reduce-only, cancel and close remain available; the Owner refreshes with one signature. A post-midnight snapshot is never used as the baseline. An overnight move between the last snapshot and midnight is measured from that snapshot, never from a lazily rolled value. |
 | Auto-close at limit | Owner-set toggle, default off. When on, anyone may call `trip_close` while `D ≥ daily_loss_limit_usd` holds on-chain: a reduce-only market close bounded by `max_slippage_bp`. Gaps, halted markets and oracle bands can make the close land beyond the limit — the UI says so. A real cap exists only through this toggle. |
 | Venue tripwire | Oracle stale (`oraclePriceSlot` older than `tripwire_stale_slots`) or diverged (`|oracle − mark| / mark > tripwire_divergence_bp`) → policy state `reduce_only`. Under a stale oracle it is **our** policy program that refuses risk-increasing orders (typed error, before any CPI), while its own permissionless reduce-only, cancel and close paths stay available. What Phoenix itself accepts under a stale oracle is UNKNOWN — the perps program is closed and the local `phoenix-v1` clone is the old spot DEX (not evidence). This is a recorded G-7 finding, measured on the fork and specified in SPEC-BE §13; no venue-side stale-oracle behaviour is ever asserted. Exits under a stale oracle are scoped to our program's permissionless surface. Phoenix price validation is exercised in the fresh case only. |
-| Rope | The Owner-visible budget in the UI: leverage cap, allowed markets, daily loss limit (plus the auto-close toggle and slippage cap). Copy rule: "stops adding risk after $X lost today", never "lose at most $X". |
+| Rope | The Owner-visible budget in the UI: leverage cap, allowed markets, daily loss limit (plus the auto-close toggle and slippage cap). Copy rule: "stops adding risk after $X lost today", never "lose at most $X". Mandate shorthand "2% daily loss" is computed once at arm time as 2% of baseline equity and frozen into `daily_loss_limit_usd`; the rope displays USD only. |
 | What-if line | Computed from the account's actual positions (entry, size, collateral, liquidation price) by these formulas, displayed with its assumptions and labelled modelled; no illustrative numbers in product copy (S-10). |
 
 Assumptions published with any modelled number: margin read source (`hawkeye::ViewMargin`), mark/oracle reference and slot, snapshot timestamp. Every displayed number carries its as-of.
@@ -151,7 +151,7 @@ Assumptions published with any modelled number: margin read source (`hawkeye::Vi
 | Phoenix REST `GET /v1/trader/state/{authority}` | Venue-reported `margin`, `capabilities`, per-subaccount state, `slot` | The agreement-check leg (G-5) and dashboard cross-check | **venue-reported** |
 | Jupiter Perps REST `https://perps-api.jup.ag/v1` | Venue `liquidationPrice` | Awareness only in this slice — no delegation exists; roadmap (`11` §2.2 [J1][J5][J6]) | **venue-reported** |
 
-**Agreement rule [NORMATIVE].** `liquidation_price(modelled)` must equal `liquidation_price(venue)` within tolerance `T = 10 bp of the venue value` (G-5 tolerance, frozen here). Beyond tolerance the freshness enum is `disagrees`; the UI shows "disagrees" — never a silently wrong number. Tolerance holds in the demo run (FR-12) and is re-measured on the fork on Day 1.
+**Agreement rule [NORMATIVE].** `liquidation_price(modelled)` must equal `liquidation_price(venue)` within tolerance `T = 10 bp of the venue value` (G-5 tolerance, frozen here). The **margin leg** — the frozen beat's comparison — is checked on the same tolerance: the policy's Hawkeye margin read must equal the Phoenix API's reported `margin` within `T = 10 bp` of the venue value. Both comparisons run server-side; the UI renders both. Beyond tolerance the freshness enum is `disagrees`; the UI shows "disagrees" — never a silently wrong number. Tolerance holds in the demo run (FR-12) and is re-measured on the fork on Day 1.
 
 ### 5.2 Margin health thresholds
 
@@ -166,7 +166,7 @@ Derived only from the venue-reported (or venue-modelled) liquidation price `P_li
 
 ### 5.3 Time to liquidation (modelled)
 
-`ttl_seconds = d × P_mark / σ_annual_scaled`, where `σ_annual_scaled = σ_daily × √(86 400 / cadence_s)`, `σ_daily` is the trailing 24 h realized volatility of the venue mark, cadence = the marketStatsV2 tick (~2 s observed for SOL, `03` A4). Always displayed with its assumptions (drift 0, the stated σ window) and its as-of slot; it is **modelled**, never a venue number.
+`ttl_seconds = (d × P_mark) / σ_per_s`, where `σ_per_s = σ_daily / √86 400` — per-second scaling of the trailing-24 h realized volatility `σ_daily` of the venue mark (drift 0; σ sampled at the marketStatsV2 tick, ~2 s observed for SOL, `03` A4). Always displayed with its assumptions (drift 0, the stated σ window, per-second units) and its as-of slot; it is **modelled**, never a venue number.
 
 ### 5.4 Scenarios (known-answer spine for §12)
 
@@ -201,6 +201,7 @@ Evaluated in order; the first failure is the typed outcome; **all checks precede
 | Caller authentication (S-1) | Signer ∈ {Owner} ∪ agents allowlist | `UnauthorizedAgent` — no state change | An unallowlisted key reaching the CPI |
 | Delegation (S-5) | Trader account `position_authority == policy PDA` | `NotDelegated` | Enforcement assumed without reading delegation state |
 | Delegate build (S-5 inverse) | Trader account has no `position_authority` (or it is the wallet) | `AlreadyDelegated` | Building a second delegation over an existing mandate |
+| Trader-account creation (build guard) | No existing Phoenix trader account for the authority | `TraderAccountExists`; account lookup with none → `NoTraderAccount` | Creating a duplicate account; guessing an account that is not there |
 | Day baseline (S-11) | Newest pre-midnight snapshot ≤ 60 min old | `StaleBaseline` — risk-increasing refused; reduce-only/cancel/close stay open | A post-midnight snapshot used as baseline; a lazily rolled value |
 | Daily loss (S-3) | `D < daily_loss_limit_usd` | `DailyLossLimit` | Any automatic close when auto-close is off |
 | Market allowlist | Market ∈ allowlist | `MarketNotAllowed` | A CPI to a non-allowlisted market |
@@ -249,8 +250,10 @@ Every response body validates against a shared Zod schema; every number carries 
 | `POST /api/orders/build` | `{policy, agentKey, order:{market, side, notionalUsd, kind, limitPrice?}}` | 200 `{transactionBase64, preflightChecks[], signers[]}` — risk-increasing builds require Owner/Agent signer context; refusal-class outcomes in-body |
 | `POST /api/orders/submit` | `{signedTxBase64}` | 200 receipt (§8.2) |
 | `POST /api/delegate/build` | `{mode: delegate\|revoke, owner, rope?: {maxLeverage, markets[], dailyLossLimitUsd, maxSlippageBp, autoCloseEnabled}}` — Owner-wallet signing context; `rope` required for `delegate` mode | 200 `{transactionBase64, preflightChecks[], signers:[owner]}` — builds the unsigned `DelegateTrader` set/unset transaction (delegate mode creates the policy account + mandate in the same transaction, contract §7B); `AlreadyDelegated` in-body on delegate if `position_authority` is already set, `NotDelegated` on revoke if it is not |
+| `GET /api/account?authority=<wallet>` | — | 200 trader-account state by authority (venue read; feeds `/connect` paste-preview and the G-5 agreement leg); no account → `NoTraderAccount` in-body |
+| `POST /api/account/build` | `{owner}` — Owner-wallet signing context | 200 `{transactionBase64, preflightChecks[], signers:[owner]}` — builds the unsigned Phoenix trader-account creation transaction; `TraderAccountExists` in-body if one exists |
 | `POST /api/policy` | Owner-signed `{action: addAgent\|revokeAgent\|setLimits\|setAutoClose\|rearm, previous…, new…}` | 200 receipt; non-owner → `OwnerOnly` in-body; `rearm` moves `trip_state killed → armed` (Owner-only, S-2/S-6) |
-| `POST /api/rescue` | `{policy, kind: close\|topUp, params}` (Owner-signed) | 200 rescue receipt: `{signature, slot, landedSlot, postState}` |
+| `POST /api/rescue` | `{policy, kind: close, params}` (Owner-signed, routed through the guardian) | 200 rescue receipt: `{signature, slot, landedSlot, postState}`. **No `topUp` kind**: a `position_authority` cannot deposit, so a top-up renders as a direct owner→Phoenix transaction hint, owner-signed outside the guardian — never an endpoint |
 | `POST /api/kill` | Owner-signed `{policy}` | 200 receipt `trip_state = killed` |
 | `GET /api/stream?policy=<pda>` (SSE) | `Last-Event-ID` cursor | text/event-stream; resume by cursor; reconnect before 800 s |
 | `GET /api/health` | — | 200 `{ledgerLag, daemonHeartbeat, cursorLag, freshness}` |
