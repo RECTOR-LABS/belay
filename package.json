@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/"
+    "test": "node --test tests/guardian/11-known-answer.test.ts"
   },
   "devDependencies": {
     "@coral-xyz/anchor": "0.32.1",

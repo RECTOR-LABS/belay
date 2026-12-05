@@ -11,8 +11,10 @@ workspace. Program id generated ONCE and pinned; never regenerate.
 
 Pinned in `program/Anchor.toml`, `program/programs/guardian/src/lib.rs`
 (`declare_id!`), and the build keypair `program/target/deploy/guardian-keypair.json`
-(gitignored). The canonical keypair copy lives OUTSIDE the repo at
-`~/.config/solana/belay-guardian-keypair.json`; after `anchor clean` / `cargo clean`
+(gitignored). The canonical keypair copy lives in the iCloud-encrypted store at
+`~/Documents/secret/belay/belay-guardian-keypair.json`, with a symlink back at
+`~/.config/solana/belay-guardian-keypair.json` (pubkey verified `3MndzZr…` =
+the pinned id); after `anchor clean` / `cargo clean`
 / a fresh clone, restore it before building or anchor will auto-generate a new
 keypair and fail the id-mismatch check (`anchor keys sync` would overwrite the
 pinned id — never do that):

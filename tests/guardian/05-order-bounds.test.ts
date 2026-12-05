@@ -288,6 +288,21 @@ test("unauthorized_signer_refused — stranger signs, tx SUCCEEDS, Refusal emitt
   deepStrictEqual(phoenixLogs, []);
 });
 
+test("revoked_agent_refused — S-9f: a REVOKED agent signs → UnauthorizedAgent (revocation, not mere absence)", async () => {
+  const fixture = await armedAndFunded();
+  await addAgent(fixture, fixture.agent.address);
+  // Pre-revoke: the SAME agent and order pass S-1 and the order fills —
+  // so the refusal below is caused by the revocation itself.
+  const allowed = await orderTx(fixture, fixture.agent, { ...BUY_RISK_INCREASING, notional_usd_cents: 100_000 });
+  deepStrictEqual(decodedEvents(idl, logsOf(allowed)).filter((e) => e.name === "Refusal"), []);
+  await ownerTransition(fixture, "revoke_agent", { agent_key: publicKey(fixture.agent.address) }, [
+    { address: fixture.owner.address, role: 3 },
+    { address: policyPda(fixture.owner.address), role: 1 },
+  ]);
+  const sig = await orderTx(fixture, fixture.agent, { ...BUY_RISK_INCREASING, notional_usd_cents: 100_000 });
+  expectRefusal(sig, "UnauthorizedAgent");
+});
+
 test("market_not_allowlisted_refused — ETH orderbook is off the demo rope", async () => {
   const fixture = await armedAndFunded();
 

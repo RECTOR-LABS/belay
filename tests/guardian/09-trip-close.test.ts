@@ -20,7 +20,7 @@
 // a zero-band rope bounds the IOC packet at the mark exactly, the venue
 // fills nothing, and the program never retries inside the transaction.
 import { createHash } from "node:crypto";
-import { strictEqual } from "node:assert";
+import { deepStrictEqual, strictEqual } from "node:assert";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -637,6 +637,23 @@ test("trip_close_refused_when_toggle_off — ConditionNotMet misuse abort (S-9k)
   // domain event, so the transaction produces no on-chain landing.
   const rec = await tripCloseTx(fixture, fixture.stranger);
   expectAbort(rec.sig, "ConditionNotMet");
+});
+
+// §5.4 row (FR-04, S-12): the loss condition HOLDS but the toggle was never
+// set — the gate's first leg fails even with D ≥ limit, so no close is sent.
+// The refusal leg of the same row (the risk-increasing order typing
+// `DailyLossLimit` once D crosses) lives in 06
+// (`overnight_move_measured_from_last_snapshot`); this pins the close leg.
+test("daily_loss_crossed_toggle_off_sends_no_close — D ≥ limit with the toggle off: no close is sent (FR-04)", async () => {
+  const fixture = await armedAndFunded();
+  const open = await orderTx(fixture, fixture.owner, BUY_RISK_INCREASING);
+  strictEqual(settledEvents(open).length, 1);
+  await pushBelowLimit(fixture); // D ≈ 60_000 ≥ the 50_000-cent limit
+  const rec = await tripCloseTx(fixture, fixture.stranger);
+  expectAbort(rec.sig, "ConditionNotMet");
+  // The abort is the gate reading the policy in THIS transaction — no close
+  // reached the venue: no Phoenix program frame exists anywhere in the logs.
+  deepStrictEqual(logsOf(rec.sig).filter((line) => line.includes(PHOENIX_PROGRAM_ID)), []);
 });
 
 test("refused_when_condition_false — toggle on, D < limit → ConditionNotMet", async () => {

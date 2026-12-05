@@ -31,6 +31,7 @@ import {
   DEMO_ROPE,
   decodedEvents,
   expectRefusal,
+  expectAbort,
   HAWKEYE_PROGRAM_ID,
   loadFixture,
   logsOf,
@@ -43,6 +44,7 @@ import {
   sendSnapshotEquity,
   sendTx,
   setClock,
+  snapshotEquityIx,
   SOL_PERP_MARKET,
   traderAccountPda,
   traderSeats,
@@ -627,6 +629,23 @@ test("missing_return_data_fails_closed — a close-path CPI leaving no return da
     decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled").length,
     0,
   );
+});
+
+// §3.14's own S-4 leg: the snapshot's equity answer is authenticated too —
+// a value authored by anything but the pinned Hawkeye id is a `BadReturnData`
+// ABORT and the snapshot is not written (the abort rolls the whole
+// transaction back atomically — no policy write survives).
+test("forged_snapshot_data_aborts — a foreign answer at the pinned Hawkeye id aborts the snapshot write (§3.14)", async () => {
+  const fixture = await armedAndFunded();
+  // The forge, at the SNAPSHOT's CPI target: the forger succeeds and sets
+  // 40 undecodable bytes under the pinned Hawkeye program id.
+  fixture.litesvm.addProgram(HAWKEYE_PROGRAM_ID, new Uint8Array(readFileSync(FORGER_SO)));
+  const rec = await sendTx(
+    fixture.litesvm,
+    [snapshotEquityIx(fixture, fixture.stranger.address)],
+    [fixture.payer, fixture.stranger],
+  );
+  expectAbort(rec.sig, "BadReturnData");
 });
 
 // --- §3.13 lenient-path arms (the 09 flight stack, copied) ------------------------
