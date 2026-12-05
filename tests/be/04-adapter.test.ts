@@ -242,11 +242,27 @@ test("fork_adapter_decodes_guardian_refusal_events", async () => {
   assert.equal(refusalUpdate.freshness, "stale");
   assert.equal(refusal.event, "Refusal");
   assert.equal(refusal.reason, "StaleBaseline");
-  assert.equal(refusal.policyPda, POLICY.policyPda);
+  // R2-F1: decoded from real `Program data:` bytes via the Anchor BorshCoder
+  // over the program IDL — reason from the on-chain variant index (A11),
+  // agent_key the base58 pubkey, slot the u64 event field.
+  assert.equal(refusal.agentKey, "7bc2QmXEt4QmmKhaQhGXFzfCKdvbPu5r3bUqW9P6DCxH");
+  assert.equal(refusal.slot, 310000100);
+  assert.equal(refusal.signature, "F0rkRefusa1Sig1111111111111111111111111111111111111");
   assert.equal(refusalUpdate.network, "mainnet-fork");
   const tripped = asPayload(updates[1]);
   assert.equal(tripped.event, "Tripped");
   assert.equal(tripped.tripState, "reduce_only");
+  assert.equal(tripped.signature, "F0rkTrippedSig111111111111111111111111111111111111");
+  const snap = tripped.conditionSnapshot as Record<string, unknown> | null;
+  assert.ok(
+    snap !== null &&
+      typeof snap === "object" &&
+      snap.oracleSlot === 310000100 &&
+      snap.oracleAgeSlots === 3 &&
+      snap.divergenceBp === 40 &&
+      snap.by === "ByCondition" &&
+      snap.slot === 310000101,
+  );
   // a non-Guardian program's logs are never decoded as Guardian events —
   // they pass through RAW (§7.3 re-decode discipline), never as Guardian data
   assert.equal(updates.length, 3);
@@ -368,6 +384,63 @@ test("persistent_feed_failures_page_and_park_stale", async () => {
   assert.equal(adapter.freshness(), "stale", "persistent failures must park freshness=stale");
   assert.equal(pages.length, 1, "page-operations seam fires at the 5-consecutive-failure threshold");
   assert.equal(made, 5, "ladder stops at the stale threshold");
+});
+
+test("retry_counters_reset_only_after_healthy_uptime", async () => {
+  // R2-F2: a socket that delivers one message then drops has uptime < 30 s —
+  // the ladder must NOT reset: backoff accumulates across such connections,
+  // and the 5th consecutive one parks stale / pages.
+  const sleeps: number[] = [];
+  let failures = 0;
+  let clock = BASE_MS;
+  let made = 0;
+  const factory = () => {
+    made += 1;
+    clock += 5_000; // even the gap between attempts stays well under 30 s
+    return (async function* () {
+      yield "msg";
+    })();
+  };
+  await collect(
+    retryingFeed(factory, {
+      nowMs: () => clock,
+      sleep: async (ms) => { sleeps.push(ms); },
+      onPersistentFailure: () => { failures += 1; },
+      shouldStop: () => failures >= 1,
+    }),
+    20,
+  );
+  assert.deepEqual(
+    sleeps,
+    [1_000, 2_000, 4_000, 8_000],
+    "backoff must accumulate across short-lived connections",
+  );
+  assert.equal(failures, 1, "5 consecutive short-lived connections park stale / page");
+  assert.equal(made, 5);
+
+  // A connection that stayed up ≥ 30 s proved healthy: its death resets the
+  // counters, so the reconnect is immediate (no backoff owed).
+  let connections = 0;
+  let healthyClock = BASE_MS;
+  const healthyFactory = () => {
+    connections += 1;
+    return (async function* () {
+      for (let i = 0; i < 3; i++) {
+        healthyClock += 15_000;
+        yield "msg";
+      }
+    })();
+  };
+  const sleepsAfterHealthy: number[] = [];
+  await collect(
+    retryingFeed(healthyFactory, {
+      nowMs: () => healthyClock,
+      sleep: async (ms) => { sleepsAfterHealthy.push(ms); },
+    }),
+    4, // three healthy items, then the connection dies once
+  );
+  assert.equal(connections, 2, "one healthy connection then its reconnect");
+  assert.deepEqual(sleepsAfterHealthy, [], "no backoff after a ≥30 s healthy connection dies");
 });
 
 test("mode_selected_by_network", async () => {

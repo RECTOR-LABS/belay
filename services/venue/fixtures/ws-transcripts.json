@@ -1,6 +1,6 @@
 {
   "recorded": "2026-12-05",
-  "note": "Recorded-shape replay fixtures for services/venue tests. No secrets, no live endpoints; observedAt is epoch ms relative to the recording session.",
+  "note": "Recorded-shape replay fixtures for services/venue tests. No secrets, no live endpoints; observedAt is epoch ms relative to the recording session. Fork Guardian log lines are IDL-derived: 'Program data:' base64 generated from program/target/idl/guardian.json (Refusal reason=StaleBaseline agent_key=7bc2QmXEt4QmmKhaQhGXFzfCKdvbPu5r3bUqW9P6DCxH slot=310000100 details=all-none check_index=0; Tripped kind=ReduceOnly condition_snapshot={oracle_slot=310000100, oracle_age_slots=3, divergence_bp=40, by=ByCondition, slot=310000101}) and round-trip verified through BorshCoder.events.decode.",
   "mainnet": {
     "handshake": { "type": "handshake", "subscriptionStatus": "subscribed", "observedAt": 1765000000000 },
     "messages": [
@@ -94,7 +94,7 @@
           "programId": "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu",
           "logs": [
             "Program 3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu invoke [1]",
-            "Program log: Guardian Refusal reason=StaleBaseline policy=Po1icy111111111111111111111111111111111111 agent=Ag3nt11111111111111111111111111111111",
+            "Program data: n/fH9veUz7wBYgN4nwVFEoto85/UQi6wgkv10hcwwAKCVT8jZChgjILkOXoSAAAAAAAAAAAAAAA=",
             "Program 3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu success"
           ]
         }
@@ -108,7 +108,7 @@
           "programId": "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu",
           "logs": [
             "Program 3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu invoke [1]",
-            "Program log: Guardian Tripped trip_state=reduce_only policy=Po1icy111111111111111111111111111111111111",
+            "Program data: KNaEQFw3d2sA5Dl6EgAAAAADAAAAAAAAACgAAAAB5Tl6EgAAAAA=",
             "Program 3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu success"
           ]
         }

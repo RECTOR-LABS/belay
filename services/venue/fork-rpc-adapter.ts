@@ -7,7 +7,7 @@
 // (§B: the live fork is owned by the timed gate run).
 import { defaultLadderSleep, retryingFeed } from "./retry.ts";
 import { z } from "zod";
-import { RefusalReason } from "../../shared/schemas/enums.ts";
+import { decodeGuardianEventLine, guardianEventPayload } from "./guardian-events.ts";
 import {
   CHAIN_READ_TTL_MS,
   VenueReadStale,
@@ -21,20 +21,8 @@ import {
   type VenueUpdate,
 } from "./types.ts";
 
-// PROGRAM-SPEC §5–§6 event names are fixed (A11 append-only): the Guardian
-// program logs `Guardian Refusal reason=<reason> …` and
-// `Guardian Tripped trip_state=<state> …`.
-const GUARDIAN_EVENT = /Guardian (Refusal|Tripped)((?:\s+\w+=[^\s]+)*)/;
-
-function parseAttrs(raw: string | undefined): Record<string, string> {
-  if (!raw) return {};
-  const out: Record<string, string> = {};
-  for (const pair of raw.trim().split(/\s+/)) {
-    const eq = pair.indexOf("=");
-    if (eq > 0) out[pair.slice(0, eq)] = pair.slice(eq + 1);
-  }
-  return out;
-}
+// Tripped kind → §4 TripState mapping lives in guardian-events.ts (IDL-true
+// decode); this module only fans decoded payloads out.
 
 export interface HawkeyeMarginRead {
   equityUsdCents: number;
@@ -199,13 +187,8 @@ export class ForkRpcAdapter implements VenueAdapter {
         continue;
       }
       for (const log of payload.data.logs) {
-        const match = GUARDIAN_EVENT.exec(log);
-        if (!match) continue;
-        const attrs = parseAttrs(match[2]);
-        const event = match[1];
-        // A11: refusal reasons are a closed enum — an unrecognized reason is
-        // surfaced raw with event "Unparsed", never coerced into a guess.
-        const reason = attrs.reason ? RefusalReason.safeParse(attrs.reason) : null;
+        const decoded = decodeGuardianEventLine(log);
+        if (!decoded) continue;
         const update: VenueUpdate = {
           channel: "guardian_event",
           network: this.network,
@@ -214,23 +197,7 @@ export class ForkRpcAdapter implements VenueAdapter {
           freshness,
           slot,
           at,
-          payload:
-            event === "Refusal" && reason?.success
-              ? {
-                  event,
-                  reason: reason.data,
-                  policyPda: attrs.policy ?? policy.policyPda,
-                  agentKey: attrs.agent ?? null,
-                  signature: payload.data.signature,
-                }
-              : event === "Tripped" && attrs.trip_state
-                ? {
-                    event,
-                    tripState: attrs.trip_state,
-                    policyPda: attrs.policy ?? policy.policyPda,
-                    signature: payload.data.signature,
-                  }
-                : { event: "Unparsed", raw: log, reason: null },
+          payload: guardianEventPayload(decoded, payload.data.signature, policy.policyPda),
         };
         yield update;
       }
