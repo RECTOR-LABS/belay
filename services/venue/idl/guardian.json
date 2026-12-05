@@ -1,0 +1,2088 @@
+{
+  "address": "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu",
+  "metadata": {
+    "name": "guardian",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Belay Guardian: agent-scoped, zero-custody on-chain trade mandate for Phoenix perps"
+  },
+  "instructions": [
+    {
+      "name": "add_agent",
+      "docs": [
+        "Owner-only agent allowlist append (§3.3)."
+      ],
+      "discriminator": [
+        214,
+        206,
+        14,
+        110,
+        178,
+        131,
+        218,
+        45
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "`guard_owner_policy` (S-6 owner guard first)."
+          ],
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "agent_key",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "cancel_all",
+      "docs": [
+        "§3.11 `cancel_all`: permissionless cancel of all resting and",
+        "conditional orders in one market (S-2) — ANY signer pulls pending risk;",
+        "never gated on trip state or conditions."
+      ],
+      "discriminator": [
+        98,
+        191,
+        75,
+        220,
+        115,
+        40,
+        71,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Permissionless (S-2): any signer may cancel; pays the fees."
+          ],
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "writable": true
+        },
+        {
+          "name": "authority_pda",
+          "docs": [
+            "verified in the handler; signs the delegated cancel CPI, whose account",
+            "group passes it as a signer meta, so clients must send it writable or",
+            "every cancel aborts (the Task 5 I5 finding)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "trader_account",
+          "docs": [
+            "read byte-wise (`ensure_delegation`, S-5); Phoenix mutates it."
+          ],
+          "writable": true
+        },
+        {
+          "name": "market",
+          "docs": [
+            "The market's orderbook/config — the cancel is market-scoped (§3.11 has",
+            "NO allowlist check: cancelling pending risk is always permitted, on any",
+            "market, by anyone).",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "perp_asset_map",
+          "docs": [
+            "Perp asset map, mutated by the cancel CPI.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "log_authority",
+          "docs": [
+            "Phoenix log authority — required by the cancel account group.",
+            ""
+          ]
+        },
+        {
+          "name": "global_configuration",
+          "docs": [
+            "Phoenix global configuration.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "phoenix_program"
+        }
+      ],
+      "args": [],
+      "returns": {
+        "defined": {
+          "name": "OrderOutcome"
+        }
+      }
+    },
+    {
+      "name": "create_policy_and_delegate",
+      "docs": [
+        "G-1: create the owner's policy and delegate the trader seat atomically (§3.1)."
+      ],
+      "discriminator": [
+        140,
+        138,
+        8,
+        134,
+        155,
+        76,
+        50,
+        154
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": [
+            "Wallet authority of the trader account; pays for and signs the arm."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "One policy per owner, enforced by derivation (§4); allocated in the",
+            "handler after the §3.1 checks.",
+            ""
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  108,
+                  105,
+                  99,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority_pda",
+          "docs": [
+            "Stateless delegation signer PDA (§4); never allocated on-chain. Its bump",
+            "is stored on the policy for the program's later CPI signatures.",
+            ""
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "trader_account",
+          "docs": [
+            "Phoenix trader account whose seat is delegated.",
+            "",
+            "`trader_seats` (S-5 seat checks in the handler)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "phoenix_program"
+        },
+        {
+          "name": "log_authority",
+          "docs": [
+            "Phoenix log authority — required by the DelegateTrader account group.",
+            ""
+          ]
+        },
+        {
+          "name": "global_configuration",
+          "docs": [
+            "Phoenix global configuration — read by DelegateTrader.",
+            ""
+          ]
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "rope",
+          "type": {
+            "defined": {
+              "name": "RopeArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "kill",
+      "docs": [
+        "Owner-only kill — the S-2 amendment: never permissionless (§3.7)."
+      ],
+      "discriminator": [
+        46,
+        229,
+        132,
+        89,
+        87,
+        194,
+        20,
+        217
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "`guard_owner_policy` (S-6 owner guard first)."
+          ],
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "order",
+      "docs": [
+        "§3.9 `order`: caller auth (S-1) + rope bounds (S-3) + delegated Phoenix",
+        "order CPI. Domain refusals land as successful transactions (§7)."
+      ],
+      "discriminator": [
+        26,
+        124,
+        48,
+        51,
+        126,
+        66,
+        100,
+        15
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "docs": [
+            "Owner or allowlisted agent (S-1); any payer may relay."
+          ],
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "writable": true
+        },
+        {
+          "name": "authority_pda",
+          "docs": [
+            "verified in the handler; signs the delegated order CPI, whose account",
+            "group passes it writable (the permission-account meta), so clients",
+            "must send it writable or every fill aborts."
+          ],
+          "writable": true
+        },
+        {
+          "name": "trader_account",
+          "docs": [
+            "byte-wise via `trader_seats` (S-5); Phoenix mutates it in the CPI."
+          ],
+          "writable": true
+        },
+        {
+          "name": "market",
+          "docs": [
+            "The market's orderbook/config account; allowlist-checked in the",
+            "handler, header read for lot math, mutated by the order CPI.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "perp_asset_map",
+          "docs": [
+            "Perp asset map, mutated by the delegated order CPI (Phoenix verifies",
+            "its linkage to global configuration itself).",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "log_authority",
+          "docs": [
+            "Phoenix log authority — required by the delegated order account group.",
+            ""
+          ]
+        },
+        {
+          "name": "global_configuration",
+          "docs": [
+            "Phoenix global configuration.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "hawkeye_program",
+          "docs": [
+            "Hawkeye margin-view program (S-4): the view CPIs' return data",
+            "authenticates against this pinned id in `decode_return`.",
+            ""
+          ]
+        },
+        {
+          "name": "phoenix_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "o",
+          "type": {
+            "defined": {
+              "name": "OrderArgs"
+            }
+          }
+        }
+      ],
+      "returns": {
+        "defined": {
+          "name": "OrderOutcome"
+        }
+      }
+    },
+    {
+      "name": "rearm",
+      "docs": [
+        "Owner-only rearm, `killed|reduce_only → armed` (§3.6)."
+      ],
+      "discriminator": [
+        125,
+        216,
+        48,
+        252,
+        133,
+        220,
+        223,
+        51
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "`guard_owner_policy` (S-6 owner guard first)."
+          ],
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "reduce_only_close",
+      "docs": [
+        "§3.10 `reduce_only_close`: permissionless reduce-only market close",
+        "(S-2) — ANY signer closes the delegated position, slippage-bounded by",
+        "the policy band; never gated on trip state, caps, leverage, baseline or",
+        "daily loss (§7: closing risk is always permitted)."
+      ],
+      "discriminator": [
+        237,
+        3,
+        146,
+        37,
+        242,
+        219,
+        92,
+        201
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Permissionless (S-2): any signer may close; pays the fees."
+          ],
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "writable": true
+        },
+        {
+          "name": "authority_pda",
+          "docs": [
+            "verified in the handler; signs the delegated close CPI, whose account",
+            "group passes it writable (the permission-account meta), so clients",
+            "must send it writable or every close aborts (the Task 5 I5 finding)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "trader_account",
+          "docs": [
+            "read byte-wise (`ensure_delegation`, S-5); Phoenix mutates it."
+          ],
+          "writable": true
+        },
+        {
+          "name": "market",
+          "docs": [
+            "The market's orderbook/config account; allowlist-checked in the",
+            "handler (binding the ACCOUNT, not the §3.10 `market` argument — the",
+            "Task 5 ruling), header read for the mark math, mutated by the CPI.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "perp_asset_map",
+          "docs": [
+            "Perp asset map — §3.10's oracle surface in this fixture (the delegated",
+            "price oracle's entry lives in the map; order.rs's recorded finding) and",
+            "a mutated CPI account.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "log_authority",
+          "docs": [
+            "Phoenix log authority — required by the delegated order account group.",
+            ""
+          ]
+        },
+        {
+          "name": "global_configuration",
+          "docs": [
+            "Phoenix global configuration.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "hawkeye_program",
+          "docs": [
+            "Hawkeye margin-view program (S-4): the view CPIs' return data",
+            "authenticates against this pinned id in `decode_return`.",
+            ""
+          ]
+        },
+        {
+          "name": "phoenix_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "market",
+          "type": "pubkey"
+        },
+        {
+          "name": "max_slippage_bp_override",
+          "type": {
+            "option": "u16"
+          }
+        }
+      ],
+      "returns": {
+        "defined": {
+          "name": "OrderOutcome"
+        }
+      }
+    },
+    {
+      "name": "revoke_agent",
+      "docs": [
+        "Owner-only agent removal (§3.4)."
+      ],
+      "discriminator": [
+        227,
+        60,
+        209,
+        125,
+        240,
+        117,
+        163,
+        73
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "`guard_owner_policy` (S-6 owner guard first)."
+          ],
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "agent_key",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "revoke_delegation",
+      "docs": [
+        "G-4: one-transaction unset of the delegation, back to the wallet (§3.8)."
+      ],
+      "discriminator": [
+        188,
+        92,
+        135,
+        67,
+        160,
+        181,
+        54,
+        62
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "The belt's record is kept (marked `WalletAuthority`), never closed —",
+            "closing must not orphan the delegation reference (§4)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  108,
+                  105,
+                  99,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority_pda",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "trader_account",
+          "writable": true
+        },
+        {
+          "name": "phoenix_program"
+        },
+        {
+          "name": "log_authority"
+        },
+        {
+          "name": "global_configuration"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "set_auto_close",
+      "docs": [
+        "Owner-only auto-close toggle gating `trip_close` (§3.5)."
+      ],
+      "discriminator": [
+        87,
+        155,
+        35,
+        132,
+        102,
+        45,
+        177,
+        151
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "`guard_owner_policy` (S-6 owner guard first)."
+          ],
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "enabled",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "set_limits",
+      "docs": [
+        "Owner-only rope overwrite; never lifts `trip_state` (§3.2)."
+      ],
+      "discriminator": [
+        207,
+        50,
+        250,
+        67,
+        211,
+        33,
+        70,
+        91
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "`guard_owner_policy` (S-6 owner guard first)."
+          ],
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "rope",
+          "type": {
+            "defined": {
+              "name": "RopeArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "snapshot_equity",
+      "docs": [
+        "§3.14 `snapshot_equity`: permissionless equity write (S-11, D-1/D-2).",
+        "Any signer writes `latest_snapshot` (writer `keeper`/`owner`); the",
+        "promoted `baseline` feeds the `order` path's baseline and daily-loss",
+        "checks (§3.9 rows 4/6)."
+      ],
+      "discriminator": [
+        236,
+        159,
+        86,
+        142,
+        241,
+        247,
+        224,
+        13
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Permissionless (§3.14): any signer pays the fees and takes the writer",
+            "tag."
+          ],
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "writable": true
+        },
+        {
+          "name": "trader_account",
+          "docs": [
+            "mirrors the `order` path's ViewMargin CPI account group."
+          ],
+          "writable": true
+        },
+        {
+          "name": "hawkeye_program",
+          "docs": [
+            "Hawkeye margin-view program (S-4): the view return data must carry",
+            "this pinned id.",
+            ""
+          ]
+        },
+        {
+          "name": "phoenix_program"
+        },
+        {
+          "name": "global_configuration",
+          "docs": [
+            "Phoenix global configuration.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "perp_asset_map",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "trip",
+      "docs": [
+        "§3.12 `trip`: permissionless condition-gated tripwire (S-2, FR-06) —",
+        "reads the §3.9 check-5 condition on-chain in this transaction and flips",
+        "`trip_state → reduce_only` only; never kills."
+      ],
+      "discriminator": [
+        163,
+        14,
+        68,
+        246,
+        94,
+        75,
+        45,
+        56
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Permissionless (S-2): any signer may trip when the condition holds."
+          ],
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "writable": true
+        },
+        {
+          "name": "oracle_price_account",
+          "docs": [
+            "entry in Phoenix's perp asset map (the fixture stand-in for the §4",
+            "Pyth feed). Phoenix-owned, fixed-size map; structure-checked in the",
+            "handler (`tripwire_oracle_entry`), read-only here."
+          ]
+        },
+        {
+          "name": "market_stats",
+          "docs": [
+            "tick size, base-lot decimals). Phoenix-owned; header-checked in the",
+            "handler, read-only here."
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "trip_close",
+      "docs": [
+        "§3.13 `trip_close`: permissionless, condition-gated auto-close",
+        "(FR-09, S-2, ADR-6) — ANY signer closes while `auto_close_enabled` AND",
+        "`D ≥ daily_loss_limit_usd_cents` hold on-chain in THIS transaction",
+        "(else `ConditionNotMet`, a misuse abort); reduce-only, band-bounded,",
+        "ONE attempt per transaction, landing through Flight's builder proxy",
+        "(G-2 evidence class, G-3 fee accrual)."
+      ],
+      "discriminator": [
+        77,
+        235,
+        138,
+        185,
+        27,
+        204,
+        95,
+        37
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Permissionless while both §3.13 conditions hold (S-2): any signer pays",
+            "the fees."
+          ],
+          "signer": true
+        },
+        {
+          "name": "policy",
+          "docs": [
+            "gates read `auto_close_enabled` and the baseline from its bytes."
+          ],
+          "writable": true
+        },
+        {
+          "name": "authority_pda",
+          "docs": [
+            "verified in the handler; signs the delegated close CPI, whose account",
+            "group passes it writable (the permission-account meta), so clients",
+            "must send it writable or every close aborts (the Task 5 I5 finding)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "trader_account",
+          "docs": [
+            "read byte-wise (`ensure_delegation`, S-5); Phoenix mutates it."
+          ],
+          "writable": true
+        },
+        {
+          "name": "market",
+          "docs": [
+            "The market's orderbook/config account; allowlist-checked in the",
+            "handler (binding the ACCOUNT, not the §3.13 `market` argument — the",
+            "Task 5 ruling), header read for the mark math, mutated by the CPI.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "oracle_price_account",
+          "docs": [
+            "§3.13's `oracle_price_account` — the delegated price oracle's entry",
+            "lives in Phoenix's perp asset map in this fixture (the Task 5/7",
+            "recorded finding; no Pyth feed). Read for the E_now margin view and",
+            "mutated by the CPI.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "flight_program",
+          "docs": [
+            "The Flight program — the CPI target for the builder-fee proxy (G-3).",
+            ""
+          ]
+        },
+        {
+          "name": "phoenix_program"
+        },
+        {
+          "name": "log_authority",
+          "docs": [
+            "Phoenix log authority — required by the delegated order account group.",
+            ""
+          ]
+        },
+        {
+          "name": "global_configuration",
+          "docs": [
+            "Phoenix global configuration.",
+            ""
+          ],
+          "writable": true
+        },
+        {
+          "name": "hawkeye_program",
+          "docs": [
+            "Hawkeye margin-view program (S-4): the view CPIs' return data",
+            "authenticates against this pinned id in `decode_return`.",
+            ""
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "market",
+          "type": "pubkey"
+        }
+      ],
+      "returns": {
+        "defined": {
+          "name": "OrderOutcome"
+        }
+      }
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Policy",
+      "discriminator": [
+        222,
+        135,
+        7,
+        163,
+        235,
+        177,
+        33,
+        68
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "OrderSettled",
+      "discriminator": [
+        32,
+        21,
+        123,
+        33,
+        68,
+        59,
+        136,
+        131
+      ]
+    },
+    {
+      "name": "PolicyTransition",
+      "discriminator": [
+        32,
+        16,
+        163,
+        119,
+        127,
+        217,
+        186,
+        244
+      ]
+    },
+    {
+      "name": "Refusal",
+      "discriminator": [
+        159,
+        247,
+        199,
+        246,
+        247,
+        148,
+        207,
+        188
+      ]
+    },
+    {
+      "name": "SnapshotWritten",
+      "discriminator": [
+        129,
+        50,
+        229,
+        79,
+        195,
+        210,
+        245,
+        12
+      ]
+    },
+    {
+      "name": "Tripped",
+      "discriminator": [
+        40,
+        214,
+        132,
+        64,
+        92,
+        55,
+        119,
+        107
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "AlreadyDelegated"
+    },
+    {
+      "code": 6001,
+      "name": "NotDelegated"
+    },
+    {
+      "code": 6002,
+      "name": "OwnerOnly"
+    },
+    {
+      "code": 6003,
+      "name": "InvalidLimitArgs"
+    },
+    {
+      "code": 6004,
+      "name": "AccountMismatch"
+    },
+    {
+      "code": 6005,
+      "name": "UnauthorizedAgent"
+    },
+    {
+      "code": 6006,
+      "name": "ConditionNotMet"
+    },
+    {
+      "code": 6007,
+      "name": "BadReturnData"
+    },
+    {
+      "code": 6008,
+      "name": "MarketNotAllowed"
+    },
+    {
+      "code": 6009,
+      "name": "ExposureCapExceeded"
+    },
+    {
+      "code": 6010,
+      "name": "LeverageCapExceeded"
+    },
+    {
+      "code": 6011,
+      "name": "SlippageBandExceeded"
+    },
+    {
+      "code": 6012,
+      "name": "VenueTripwire"
+    },
+    {
+      "code": 6013,
+      "name": "StaleBaseline"
+    },
+    {
+      "code": 6014,
+      "name": "DailyLossLimit"
+    },
+    {
+      "code": 6015,
+      "name": "OraclePriceUnavailable"
+    }
+  ],
+  "types": [
+    {
+      "name": "ConditionSnapshot",
+      "docs": [
+        "§5 `condition_snapshot` payload; the oracle fields stay zero on the",
+        "owner-path kill, which reads no oracle."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "oracle_slot",
+            "type": "u64"
+          },
+          {
+            "name": "oracle_age_slots",
+            "type": "u64"
+          },
+          {
+            "name": "divergence_bp",
+            "type": "u32"
+          },
+          {
+            "name": "by",
+            "type": {
+              "defined": {
+                "name": "TripBy"
+              }
+            }
+          },
+          {
+            "name": "slot",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DelegateState",
+      "docs": [
+        "Seat the trader account's `position_authority` currently holds (SPEC-BE §4)."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "WalletAuthority"
+          },
+          {
+            "name": "PolicyPda"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LatestSnapshot",
+      "docs": [
+        "§4 `latest_snapshot` — carries the §5 writer that produced it; the promoted",
+        "`baseline` is the three-field shape."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "equity_usd_cents",
+            "type": "u64"
+          },
+          {
+            "name": "taken_at",
+            "type": "i64"
+          },
+          {
+            "name": "slot",
+            "type": "u64"
+          },
+          {
+            "name": "writer",
+            "type": {
+              "defined": {
+                "name": "SnapshotWriter"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderArgs",
+      "docs": [
+        "§3.9 `order` argument surface. `notional_usd_cents` is USD integer cents;",
+        "`limit_price_q64` is the expected limit price in price-bp units (1 bp =",
+        "$0.0001, so SOL at $150.00 is `1_500_000`) — `None` for unpriced market",
+        "orders, whose expected price is the Hawkeye/mark reference itself."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "side",
+            "type": {
+              "defined": {
+                "name": "OrderSide"
+              }
+            }
+          },
+          {
+            "name": "notional_usd_cents",
+            "type": "u64"
+          },
+          {
+            "name": "risk_class",
+            "type": {
+              "defined": {
+                "name": "OrderRiskClass"
+              }
+            }
+          },
+          {
+            "name": "kind",
+            "type": {
+              "defined": {
+                "name": "OrderKind"
+              }
+            }
+          },
+          {
+            "name": "limit_price_q64",
+            "type": {
+              "option": "u64"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderKind",
+      "docs": [
+        "§3.9 closed order kinds; `PostOnly` bypasses the price band (SPEC-BE §5.0)."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Market"
+          },
+          {
+            "name": "Limit"
+          },
+          {
+            "name": "PostOnly"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderOutcome",
+      "docs": [
+        "§7 program return data for `order`: `Refused` carries the typed reason and",
+        "the §3.9 table row that fired."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Filled"
+          },
+          {
+            "name": "Unknown"
+          },
+          {
+            "name": "Refused",
+            "fields": [
+              {
+                "name": "reason",
+                "type": {
+                  "defined": {
+                    "name": "RefusalReason"
+                  }
+                }
+              },
+              {
+                "name": "check_index",
+                "type": "u8"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderRiskClass",
+      "docs": [
+        "§3.9 closed risk classes; reduce-only orders skip the baseline, daily-loss",
+        "and tripwire refusal paths (SPEC-BE §5.0) but never checks 1–3, 7, 8."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "RiskIncreasing"
+          },
+          {
+            "name": "ReduceOnly"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderSettled",
+      "docs": [
+        "§5 order receipt — the on-chain mirror of the §8.2 fixed field set."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "policy_pda",
+            "type": "pubkey"
+          },
+          {
+            "name": "agent_key",
+            "type": "pubkey"
+          },
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "side",
+            "type": {
+              "defined": {
+                "name": "Side"
+              }
+            }
+          },
+          {
+            "name": "notional_usd_cents",
+            "type": "u64"
+          },
+          {
+            "name": "risk_class",
+            "type": {
+              "defined": {
+                "name": "RiskClass"
+              }
+            }
+          },
+          {
+            "name": "outcome",
+            "type": {
+              "defined": {
+                "name": "Outcome"
+              }
+            }
+          },
+          {
+            "name": "refusal_reason",
+            "type": {
+              "option": {
+                "defined": {
+                  "name": "RefusalReason"
+                }
+              }
+            }
+          },
+          {
+            "name": "slot",
+            "type": "u64"
+          },
+          {
+            "name": "landed_slot",
+            "type": {
+              "option": "u64"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderSide",
+      "docs": [
+        "Direction of an `order` (§3.9), mirrored by the `Side` event field."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Long"
+          },
+          {
+            "name": "Short"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Outcome",
+      "docs": [
+        "§5 closed outcomes. S-4 (§7): an authenticated response with executed lots",
+        "upgrades the receipt to `Filled`; `Unknown` remains only where no fill can",
+        "be confirmed — a zero-fill IOC, or a response that fails authentication."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Filled"
+          },
+          {
+            "name": "Refused"
+          },
+          {
+            "name": "Pending"
+          },
+          {
+            "name": "Unknown"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Policy",
+      "docs": [
+        "On-chain mirror of the SPEC-BE §4 `policy` entity (PROGRAM-SPEC §4)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner_wallet",
+            "docs": [
+              "The wallet `authority` of the trader account; the only key that transitions",
+              "policy state (S-6)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "delegate_state",
+            "docs": [
+              "Seat the trader account's `position_authority` holds."
+            ],
+            "type": {
+              "defined": {
+                "name": "DelegateState"
+              }
+            }
+          },
+          {
+            "name": "max_leverage",
+            "docs": [
+              "Post-fill leverage cap."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "max_notional_per_market_bp",
+            "docs": [
+              "Per-market notional cap, bp of equity."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "max_notional_total_bp",
+            "docs": [
+              "Total notional cap, bp of equity."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "daily_loss_limit_usd_cents",
+            "docs": [
+              "USD cents, frozen at arm time; the rope displays USD."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "max_slippage_bp",
+            "docs": [
+              "Bounds `order`, `reduce_only_close`, `trip_close`."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "auto_close_enabled",
+            "docs": [
+              "O-3 default: auto-close starts off and only `set_auto_close` flips it."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "trip_state",
+            "docs": [
+              "SPEC-BE §4 closed enum, starts `armed`."
+            ],
+            "type": {
+              "defined": {
+                "name": "TripState"
+              }
+            }
+          },
+          {
+            "name": "markets_allowlist",
+            "docs": [
+              "`MAX_MARKETS`-bounded allowlist with its live length."
+            ],
+            "type": {
+              "array": [
+                "pubkey",
+                8
+              ]
+            }
+          },
+          {
+            "name": "markets_allowlist_len",
+            "type": "u8"
+          },
+          {
+            "name": "agents_allowlist",
+            "docs": [
+              "`MAX_AGENTS`-bounded allowlist with its live length."
+            ],
+            "type": {
+              "array": [
+                "pubkey",
+                8
+              ]
+            }
+          },
+          {
+            "name": "agents_allowlist_len",
+            "type": "u8"
+          },
+          {
+            "name": "baseline",
+            "docs": [
+              "Latest pre-midnight snapshot (S-11, ADR-5); unset until one exists."
+            ],
+            "type": {
+              "option": {
+                "defined": {
+                  "name": "Snapshot"
+                }
+              }
+            }
+          },
+          {
+            "name": "latest_snapshot",
+            "docs": [
+              "Newest snapshot; becomes the baseline at the UTC-midnight crossing."
+            ],
+            "type": {
+              "option": {
+                "defined": {
+                  "name": "LatestSnapshot"
+                }
+              }
+            }
+          },
+          {
+            "name": "updated_slot",
+            "docs": [
+              "Last transition slot."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "created_slot",
+            "docs": [
+              "Arm-time slot (SPEC-BE §4 `created_slot`)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "tripwire_stale_slots",
+            "docs": [
+              "Program constants frozen at arm time (PROGRAM-SPEC §3.1)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "tripwire_divergence_bp",
+            "type": "u32"
+          },
+          {
+            "name": "bumps",
+            "docs": [
+              "Policy + authority bumps (§4)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                2
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PolicyAction",
+      "docs": [
+        "Closed policy-transition actions (PROGRAM-SPEC §5); §3.x defines each."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "CreatePolicyAndDelegate"
+          },
+          {
+            "name": "SetLimits"
+          },
+          {
+            "name": "AddAgent"
+          },
+          {
+            "name": "RevokeAgent"
+          },
+          {
+            "name": "SetAutoClose"
+          },
+          {
+            "name": "Rearm"
+          },
+          {
+            "name": "Kill"
+          },
+          {
+            "name": "RevokeDelegation"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PolicySnapshot",
+      "docs": [
+        "Event payload mirror of the rope, carried by `PolicyTransition` (§5)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "max_leverage",
+            "type": "u16"
+          },
+          {
+            "name": "max_slippage_bp",
+            "type": "u16"
+          },
+          {
+            "name": "daily_loss_limit_usd_cents",
+            "type": "u64"
+          },
+          {
+            "name": "markets_allowlist",
+            "type": {
+              "vec": "pubkey"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PolicyTransition",
+      "docs": [
+        "Previous and new values always (S-6); `previous` is null on create."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "action",
+            "type": {
+              "defined": {
+                "name": "PolicyAction"
+              }
+            }
+          },
+          {
+            "name": "previous",
+            "type": {
+              "option": {
+                "defined": {
+                  "name": "PolicySnapshot"
+                }
+              }
+            }
+          },
+          {
+            "name": "new",
+            "type": {
+              "defined": {
+                "name": "PolicySnapshot"
+              }
+            }
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Refusal",
+      "docs": [
+        "§7 refusal landing: a domain refusal is a SUCCESSFUL transaction — no CPI,",
+        "no state change, `Refusal` emitted, `Ok(OrderOutcome::Refused{..})` returned."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "reason",
+            "type": {
+              "defined": {
+                "name": "RefusalReason"
+              }
+            }
+          },
+          {
+            "name": "agent_key",
+            "type": "pubkey"
+          },
+          {
+            "name": "slot",
+            "type": "u64"
+          },
+          {
+            "name": "details",
+            "type": {
+              "defined": {
+                "name": "RefusalDetails"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "RefusalDetails",
+      "docs": [
+        "§5 event payload field set for `Refusal`; `check_index` is the §3.9 table",
+        "row whose bound fired (S-8, FR-14)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "notional_usd_cents",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "expected",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "reference",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "oracle_age_slots",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "divergence_bp",
+            "type": {
+              "option": "u32"
+            }
+          },
+          {
+            "name": "check_index",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RefusalReason",
+      "docs": [
+        "PROGRAM-SPEC §5 event set. Task 3 emits `PolicyTransition` only; the rest of",
+        "the closed event set lands with the order path (Tasks 4+).",
+        "",
+        "`RefusalReason` is declared here now because the TypeScript harness decodes",
+        "`Refusal` payloads by variant index (§5 event table wire layout); the Rust",
+        "enum order and `tests/guardian/harness.ts` `REFUSAL_REASONS` are kept in",
+        "lockstep in the same commit."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "UnauthorizedAgent"
+          },
+          {
+            "name": "StaleBaseline"
+          },
+          {
+            "name": "DailyLossLimit"
+          },
+          {
+            "name": "MarketNotAllowed"
+          },
+          {
+            "name": "ExposureCapExceeded"
+          },
+          {
+            "name": "LeverageCapExceeded"
+          },
+          {
+            "name": "SlippageBandExceeded"
+          },
+          {
+            "name": "VenueTripwire"
+          },
+          {
+            "name": "BadReturnData"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RiskClass",
+      "docs": [
+        "§5 closed risk classes (SPEC-BE §4: `risk_increasing · reduce_only ·",
+        "cancel · …`); `Cancel` appends for §3.11 `cancel_all`'s receipt — the",
+        "append keeps every existing variant index stable."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "RiskIncreasing"
+          },
+          {
+            "name": "ReduceOnly"
+          },
+          {
+            "name": "Cancel"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RopeArgs",
+      "docs": [
+        "Rope argument carried by `create_policy_and_delegate` (§3.1) and by",
+        "`set_limits` (§3.2). USD integer cents; leverage is the post-fill cap;",
+        "slippage bounds `order`, `reduce_only_close`, `trip_close`."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "max_leverage",
+            "type": "u16"
+          },
+          {
+            "name": "max_slippage_bp",
+            "type": "u16"
+          },
+          {
+            "name": "daily_loss_limit_usd_cents",
+            "type": "u64"
+          },
+          {
+            "name": "markets_allowlist",
+            "type": {
+              "vec": "pubkey"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Side",
+      "docs": [
+        "§5 closed `Side`."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Long"
+          },
+          {
+            "name": "Short"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Snapshot",
+      "docs": [
+        "Snapshot of the equity baseline (S-11, ADR-5). Units per contract §4."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "equity_usd_cents",
+            "type": "u64"
+          },
+          {
+            "name": "taken_at",
+            "type": "i64"
+          },
+          {
+            "name": "slot",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SnapshotWriter",
+      "docs": [
+        "§5 closed writer set, in §5 order."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "OrderPath"
+          },
+          {
+            "name": "Keeper"
+          },
+          {
+            "name": "Owner"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SnapshotWritten",
+      "docs": [
+        "§5 snapshot event (SPEC-BE §4 `snapshot` entity fields): the equity read,",
+        "the `Clock`-stamped `taken_at` (seconds UTC), the slot, and the closed §5",
+        "writer that produced it (`order_path` inline, permissionless `keeper`,",
+        "owner via the API). Emitted by `snapshot_equity` (§3.14) and by the `order`",
+        "path's inline write (D-2)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "equity_usd_cents",
+            "type": "u64"
+          },
+          {
+            "name": "taken_at",
+            "type": "i64"
+          },
+          {
+            "name": "slot",
+            "type": "u64"
+          },
+          {
+            "name": "writer",
+            "type": {
+              "defined": {
+                "name": "SnapshotWriter"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "TripBy",
+      "docs": [
+        "§5 closed `by` set for the trip condition snapshot."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "ByOwner"
+          },
+          {
+            "name": "ByCondition"
+          }
+        ]
+      }
+    },
+    {
+      "name": "TripKind",
+      "docs": [
+        "§5 closed trip kinds, in §5 order."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "ReduceOnly"
+          },
+          {
+            "name": "Killed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "TripState",
+      "docs": [
+        "SPEC-BE §4 closed trip-state enum."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Armed"
+          },
+          {
+            "name": "ReduceOnly"
+          },
+          {
+            "name": "Killed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Tripped",
+      "docs": [
+        "§5 trip event: the owner `kill` (kind `killed`, by-owner snapshot, §3.7)",
+        "and the permissionless condition-gated `trip` (kind `reduce_only`, §3.12,",
+        "Task 7)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": {
+              "defined": {
+                "name": "TripKind"
+              }
+            }
+          },
+          {
+            "name": "condition_snapshot",
+            "type": {
+              "defined": {
+                "name": "ConditionSnapshot"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

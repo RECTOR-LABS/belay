@@ -13,7 +13,11 @@ import { BorshCoder } from "@coral-xyz/anchor";
 import { RefusalReason, TripState } from "../../shared/schemas/enums.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const IDL_PATH = join(HERE, "..", "..", "program", "target", "idl", "guardian.json");
+// Committed copy of the program IDL (program/target/ is gitignored build
+// output — a fresh clone has no target/). Regenerate this file whenever the
+// program's events change (re-copy from program/target/idl/guardian.json
+// after an anchor build); Tasks 5/9 carry the same pointer.
+const IDL_PATH = join(HERE, "idl", "guardian.json");
 
 // Minimal structural view of the IDL pieces this module reads.
 interface RawIdl {
