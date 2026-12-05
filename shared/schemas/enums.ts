@@ -64,3 +64,16 @@ export const DomainOutcome = z.enum(["refused", "pending", "unknown"]);
 // Fork-labelled data marker (§8 preamble). The whole backend plane targets
 // the mainnet fork (G-7), so the literal is the contract.
 export const ForkNetwork = z.literal("mainnet-fork");
+
+// §4 ledger event kinds (closed). Task 5 closes LedgerEvent.kind now that
+// the decoder names them (services/venue/guardian-events.ts): the five
+// program-emitted event names verbatim, in the IDL `events` array order
+// (ruling A11: the Anchor Borsh event variants are index-addressed, so this
+// union is append-only — never reorder; new program events append).
+export const LedgerKind = z.enum([
+  "OrderSettled",
+  "PolicyTransition",
+  "Refusal",
+  "SnapshotWritten",
+  "Tripped",
+]);

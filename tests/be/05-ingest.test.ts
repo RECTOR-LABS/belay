@@ -1,0 +1,202 @@
+// tests/be/05-ingest.test.ts — Task 5 contract tests: the ingest pipeline
+// (SPEC-BE §3 stages 2–3, §9 durability). Ledger dedupe on insert drives
+// stream fan-out (duplicate delivery = exactly one ledger row AND one
+// stream entry, Review Focus #1); refusal rows are slot-guarded (§7.3,
+// A-4) with ids derived from the paired ledger event_id; cursors never
+// regress (A-2, compare-and-set monotonic by slot). Hermetic: PGlite + real
+// migrations + an in-memory Redis Streams seam — NO live Redis, NO
+// credentials (controller ruling mirroring Task 3's DB ruling); the
+// production client targets the real XADD/XREAD surface.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { count, eq } from "drizzle-orm";
+
+import { createLedger, createCursors } from "../../db/repos/ledger.ts";
+import { events, refusals } from "../../db/schema.ts";
+import { createIngest, type StreamClient } from "../../services/ingest/pipeline.ts";
+import { createConsumer } from "../../services/ingest/consumer.ts";
+import { refusalFromGuardianPayload } from "../../services/ingest/refusal-ingest.ts";
+import { decodeGuardianEventLine, guardianEventPayload } from "../../services/venue/guardian-events.ts";
+import type { VenueUpdate } from "../../services/venue/types.ts";
+import { LedgerKind } from "../../shared/schemas/enums.ts";
+
+const FORK = "mainnet-fork";
+const POLICY = "Po1icy111111111111111111111111111111111111";
+const REFUSAL_SIG = "F0rkRefusa1Sig1111111111111111111111111111111111111";
+
+// Real encoded Guardian Refusal event from the recorded fork transcript
+// (tests/be/04-adapter.test.ts decodes the same line) — mandatory reuse:
+// parsing goes through the shared BorshCoder decoder, never a second one.
+const REFUSAL_DATA_LINE =
+  "Program data: n/fH9veUz7wBYgN4nwVFEoto85/UQi6wgkv10hcwwAKCVT8jZChgjILkOXoSAAAAAAAAAAAAAAA=";
+
+function decodedRefusal() {
+  const decoded = decodeGuardianEventLine(REFUSAL_DATA_LINE);
+  assert.ok(decoded, "fixture line decodes as a Guardian event");
+  return guardianEventPayload(decoded, REFUSAL_SIG, POLICY);
+}
+
+async function freshDb() {
+  const client = new PGlite();
+  const db = drizzle(client);
+  await migrate(db, { migrationsFolder: "db/drizzle" });
+  return db;
+}
+
+// In-memory Redis Streams seam: same contract as the production client —
+// append to a capped stream, entries addressable by an id (§9: Redis Stream
+// IDs are the resume cursor, not a ledger).
+function memStream() {
+  const streams = new Map<string, { id: string; fields: Record<string, string> }[]>();
+  let seq = 0;
+  const client: StreamClient & { entries(stream: string): { id: string; fields: Record<string, string> }[] } = {
+    async xadd(stream, fields, opts) {
+      const list = streams.get(stream) ?? [];
+      if (opts?.maxlen && list.length >= opts.maxlen) list.shift();
+      const id = `${++seq}-0`;
+      list.push({ id, fields });
+      streams.set(stream, list);
+      return id;
+    },
+    entries(stream) {
+      return streams.get(stream) ?? [];
+    },
+  };
+  return client;
+}
+
+function guardianUpdate(payload: Record<string, unknown>, overrides: Partial<VenueUpdate> = {}): VenueUpdate {
+  return {
+    channel: "guardian_event",
+    network: "mainnet-fork",
+    freshness: "live",
+    slot: payload.slot as number,
+    at: "2026-12-06T00:00:00.000Z",
+    payload,
+    ...overrides,
+  };
+}
+
+async function setup() {
+  const db = await freshDb();
+  const stream = memStream();
+  const ingest = createIngest({
+    db,
+    ledger: createLedger(db),
+    cursors: createCursors(db),
+    stream,
+  });
+  return { db, stream, ingest };
+}
+
+test("slot_guard_drops_reorged_writes", async () => {
+  const { db, stream, ingest } = await setup();
+
+  const first = await ingest.process(guardianUpdate(decodedRefusal()), POLICY);
+  assert.equal(first.outcome, "written");
+  assert.equal((await db.select({ n: count() }).from(events))[0].n, 1);
+  assert.equal((await db.select({ n: count() }).from(refusals))[0].n, 1);
+  assert.equal(stream.entries(`events:${POLICY}`).length, 1);
+
+  // A reorged write: the same Guardian event resurfacing at an OLDER slot
+  // (§7.3 slot monotonicity, A-4 stored slots never decrease per entity).
+  const reorged = guardianUpdate(
+    { ...decodedRefusal(), slot: 310000099 },
+    { slot: 310000099 },
+  );
+  const second = await ingest.process(reorged, POLICY);
+  assert.equal(second.outcome, "stale_slot", "older-slot write must be dropped");
+  assert.equal((await db.select({ n: count() }).from(events))[0].n, 1, "no second ledger row");
+  assert.equal((await db.select({ n: count() }).from(refusals))[0].n, 1, "no second refusal row");
+  assert.equal(stream.entries(`events:${POLICY}`).length, 1, "no second stream entry");
+});
+
+test("duplicate_delivery_is_one_row", async () => {
+  const { db, stream, ingest } = await setup();
+
+  const first = await ingest.process(guardianUpdate(decodedRefusal()), POLICY);
+  assert.equal(first.outcome, "written");
+
+  // At-least-once delivery (§3 stage 2 / A-3): the SAME event redelivered —
+  // queue retry or adapter replay — lands exactly once everywhere.
+  const again = await ingest.process(guardianUpdate(decodedRefusal()), POLICY);
+  assert.equal(again.outcome, "duplicate", "ledger insert returns false ⇒ duplicate");
+  assert.equal((await db.select({ n: count() }).from(events))[0].n, 1, "ONE ledger row");
+  assert.equal((await db.select({ n: count() }).from(refusals))[0].n, 1, "ONE refusal row");
+  assert.equal(stream.entries(`events:${POLICY}`).length, 1, "ONE stream entry — no XADD on duplicate");
+
+  // Same invariant through the queue consumer path (Task 6/8/9 entry).
+  const consumer = createConsumer({ ingest, policyPda: POLICY });
+  const r1 = await consumer.handle(guardianUpdate(decodedRefusal()));
+  const r2 = await consumer.handle(guardianUpdate(decodedRefusal()));
+  assert.equal(r1.outcome, "duplicate");
+  assert.equal(r2.outcome, "duplicate");
+  assert.equal((await db.select({ n: count() }).from(events))[0].n, 1);
+  assert.equal(stream.entries(`events:${POLICY}`).length, 1);
+});
+
+test("refusal_event_becomes_refusal_row_and_stream_entry", async () => {
+  const { db, stream, ingest } = await setup();
+
+  const seen: unknown[] = [];
+  ingest.onEvent((e) => seen.push(e));
+
+  const result = await ingest.process(guardianUpdate(decodedRefusal()), POLICY);
+  assert.equal(result.outcome, "written");
+
+  // Ledger row: identity (signature, ix) with the program-emitted kind.
+  const ledgerRows = await db.select().from(events);
+  assert.equal(ledgerRows.length, 1);
+  const eventId = ledgerRows[0].eventId;
+  assert.equal(ledgerRows[0].signature, REFUSAL_SIG);
+  assert.ok(LedgerKind.safeParse(ledgerRows[0].kind).success, "kind is from the closed union");
+  assert.equal(ledgerRows[0].kind, "Refusal");
+  assert.equal(ledgerRows[0].network, FORK);
+
+  // First-class refusal row (FR-14): id derives from the paired ledger
+  // event_id (deterministic — the at-least-once dedupe key).
+  const rows = await db.select().from(refusals).where(eq(refusals.policyPda, POLICY));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, `refusal:${eventId}`);
+  assert.equal(rows[0].signature, REFUSAL_SIG);
+  assert.equal(rows[0].reason, "StaleBaseline");
+  assert.equal(rows[0].agentKey, "7bc2QmXEt4QmmKhaQhGXFzfCKdvbPu5r3bUqW9P6DCxH");
+  assert.equal(rows[0].slot, 310000100);
+  assert.equal(rows[0].network, FORK);
+
+  // Stream entry on events:{policy} for the SSE relay (§3 stage 6).
+  const entries = stream.entries(`events:${POLICY}`);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].fields.event_id, eventId);
+  assert.equal(entries[0].fields.kind, "Refusal");
+  assert.equal(entries[0].fields.network, FORK);
+  assert.equal(entries[0].fields.slot, "310000100");
+
+  // onEvent fires once, after the DB commit.
+  assert.equal(seen.length, 1);
+
+  // refusalFromGuardianPayload is the shared builder — deterministic id.
+  const rebuilt = refusalFromGuardianPayload(decodedRefusal(), eventId);
+  assert.ok(rebuilt);
+  assert.equal(rebuilt.id, `refusal:${eventId}`);
+});
+
+test("cursor_never_regresses", async () => {
+  const { db, ingest } = await setup();
+  const cursorsRepo = createCursors(db);
+
+  await ingest.process(guardianUpdate(decodedRefusal()), POLICY);
+  const after = await cursorsRepo.get(`ingest:${POLICY}`, "events");
+  assert.equal(after?.lastSlot, 310000100);
+
+  // A delayed/regressed write attempt can never move the cursor back
+  // (A-2: compare-and-set, monotonic by slot).
+  await ingest.advanceCursor(`ingest:${POLICY}`, "events", 310000050, 0);
+  assert.equal((await cursorsRepo.get(`ingest:${POLICY}`, "events"))?.lastSlot, 310000100);
+
+  await ingest.advanceCursor(`ingest:${POLICY}`, "events", 310000200, 0);
+  assert.equal((await cursorsRepo.get(`ingest:${POLICY}`, "events"))?.lastSlot, 310000200);
+});

@@ -147,7 +147,13 @@ export function createLedger(db: Db) {
   };
 }
 
-export function createCursors(db: Db) {
+/** Cursor repository contract (§4 cursor entity; A-2 resume point). */
+export interface CursorRepo {
+  get(stream: string, entity: string): Promise<{ lastSlot: number; lastSeq: number } | null>;
+  set(stream: string, entity: string, lastSlot: number, lastSeq: number, network?: string): Promise<void>;
+}
+
+export function createCursors(db: Db): CursorRepo {
   return {
     /** A-2: null when no cursor exists yet — resume must never skip work. */
     async get(stream: string, entity: string) {

@@ -117,7 +117,7 @@ test("GET /api/events body parses with typed events and nextCursor", () => {
       {
         eventId: "sig123:2",
         slot: 99,
-        kind: "Refused",
+        kind: "Refusal", // closed LedgerKind union (Task 5)
         payload: { reason: "StaleBaseline" },
         digestSha256: "abc",
         receivedAt: "2026-12-06T00:00:00Z",

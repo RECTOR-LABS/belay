@@ -4,14 +4,15 @@
 // (signature, ix_index) (Layer 1) with digest_sha256 change detection
 // (Layer 2).
 import { z } from "zod";
+import { LedgerKind } from "./enums.ts";
 
 export const LedgerEvent = z.object({
   // (signature, ix_index), unique per §4.
   eventId: z.string(),
   slot: z.number().int(),
-  // §4: kind is an enum, but the §4 closed-enum table does not pin its
-  // values — typed as string here until the ledger kinds are enumerated.
-  kind: z.string(),
+  // §4: kind is an enum — closed by Task 5 to the program-emitted event
+  // names (LedgerKind, IDL order per ruling A11).
+  kind: LedgerKind,
   payload: z.unknown(),
   digestSha256: z.string(),
   receivedAt: z.string(),
