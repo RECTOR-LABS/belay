@@ -200,6 +200,7 @@ Evaluated in order; the first failure is the typed outcome; **all checks precede
 |---|---|---|---|
 | Caller authentication (S-1) | Signer ∈ {Owner} ∪ agents allowlist | `UnauthorizedAgent` — no state change | An unallowlisted key reaching the CPI |
 | Delegation (S-5) | Trader account `position_authority == policy PDA` | `NotDelegated` | Enforcement assumed without reading delegation state |
+| Delegate build (S-5 inverse) | Trader account has no `position_authority` (or it is the wallet) | `AlreadyDelegated` | Building a second delegation over an existing mandate |
 | Day baseline (S-11) | Newest pre-midnight snapshot ≤ 60 min old | `StaleBaseline` — risk-increasing refused; reduce-only/cancel/close stay open | A post-midnight snapshot used as baseline; a lazily rolled value |
 | Daily loss (S-3) | `D < daily_loss_limit_usd` | `DailyLossLimit` | Any automatic close when auto-close is off |
 | Market allowlist | Market ∈ allowlist | `MarketNotAllowed` | A CPI to a non-allowlisted market |
@@ -247,7 +248,8 @@ Every response body validates against a shared Zod schema; every number carries 
 | `GET /api/refusals?policy=<pda>` | — | 200 `[{reason, details, slot, agentKey, at}]` |
 | `POST /api/orders/build` | `{policy, agentKey, order:{market, side, notionalUsd, kind, limitPrice?}}` | 200 `{transactionBase64, preflightChecks[], signers[]}` — risk-increasing builds require Owner/Agent signer context; refusal-class outcomes in-body |
 | `POST /api/orders/submit` | `{signedTxBase64}` | 200 receipt (§8.2) |
-| `POST /api/policy` | Owner-signed `{action: addAgent\|revokeAgent\|setLimits\|setAutoClose, previous…, new…}` | 200 receipt; non-owner → `OwnerOnly` in-body |
+| `POST /api/delegate/build` | `{mode: delegate\|revoke, owner, rope?: {maxLeverage, markets[], dailyLossLimitUsd, maxSlippageBp, autoCloseEnabled}}` — Owner-wallet signing context; `rope` required for `delegate` mode | 200 `{transactionBase64, preflightChecks[], signers:[owner]}` — builds the unsigned `DelegateTrader` set/unset transaction (delegate mode creates the policy account + mandate in the same transaction, contract §7B); `AlreadyDelegated` in-body on delegate if `position_authority` is already set, `NotDelegated` on revoke if it is not |
+| `POST /api/policy` | Owner-signed `{action: addAgent\|revokeAgent\|setLimits\|setAutoClose\|rearm, previous…, new…}` | 200 receipt; non-owner → `OwnerOnly` in-body; `rearm` moves `trip_state killed → armed` (Owner-only, S-2/S-6) |
 | `POST /api/rescue` | `{policy, kind: close\|topUp, params}` (Owner-signed) | 200 rescue receipt: `{signature, slot, landedSlot, postState}` |
 | `POST /api/kill` | Owner-signed `{policy}` | 200 receipt `trip_state = killed` |
 | `GET /api/stream?policy=<pda>` (SSE) | `Last-Event-ID` cursor | text/event-stream; resume by cursor; reconnect before 800 s |
