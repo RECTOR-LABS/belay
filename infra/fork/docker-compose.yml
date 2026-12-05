@@ -1,0 +1,63 @@
+# Belay lab fork — solana-test-validator with cloned production Phoenix state.
+# Run from infra/fork/ (build the image first — see README.md "Start"):
+#   docker build --platform linux/amd64 -t belay-fork-validator:agave-v3.1.10 .
+#   docker compose --env-file ../../.env up -d
+#
+# All ports bind to localhost only. Public exposure goes through the operator's
+# cloudflared tunnel (README.md "Tunnel") — never publish these ports directly.
+#
+# x86_64 Linux hosts ONLY: agave 3.1 release binaries are AVX-gated and there
+# is no linux-aarch64 release, so this image cannot run under emulation on
+# Apple Silicon — use the native path in README.md there.
+services:
+  fork-validator:
+    # Build the pinned image first (see README.md "Start"):
+    #   docker build --platform linux/amd64 -t belay-fork-validator:agave-v3.1.10 .
+    image: belay-fork-validator:agave-v3.1.10
+    platform: linux/amd64
+    container_name: belay-fork-validator
+    restart: unless-stopped
+    # Agave 3.1.x requires Linux io_uring (hard assert at startup); Docker's
+    # default seccomp profile returns ENOSYS for io_uring syscalls, so the
+    # default profile cannot boot it. Lab container, ports localhost-only.
+    security_opt:
+      - seccomp=unconfined
+    environment:
+      # Mainnet RPC the --clone reads come from (read-only GETs). Optional here
+      # so `docker compose down` works without it; docker-entrypoint.sh
+      # REFUSES to boot without it (setup hint on failure).
+      FORK_MAINNET_RPC_URL: ${FORK_MAINNET_RPC_URL:-}
+    volumes:
+      - fork-ledger:/ledger
+      # Single source of truth for the clone list, mounted read-only so the
+      # container cannot drift from the committed list:
+      - ./clone-accounts.sh:/scripts/clone-accounts.sh:ro
+      - ./docker-entrypoint.sh:/scripts/docker-entrypoint.sh:ro
+    entrypoint:
+      - /scripts/docker-entrypoint.sh
+    # Validator args appended after the clone args (docker-entrypoint.sh).
+    # --rpc-port 8899: JSON RPC; ws on 8900. --faucet-port 9900: airdrop faucet
+    # for the operator key (program deploy funding, DEPLOY.md).
+    command:
+      - --rpc-port
+      - "8899"
+      - --faucet-port
+      - "9900"
+    ports:
+      - "127.0.0.1:8899:8899"
+      - "127.0.0.1:8900:8900"
+      - "127.0.0.1:9900:9900"
+    healthcheck:
+      test:
+        - CMD
+        - solana
+        - cluster-version
+        - -u
+        - http://localhost:8899
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 180s
+
+volumes:
+  fork-ledger:
