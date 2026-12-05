@@ -245,6 +245,8 @@ Test assertions: a Playwright check asserts the CSP header present and enforced 
 
 ## Open RECTOR decisions
 
+**Resolved at the approval gate (RECTOR, 2026-12-05):** F-1…F-4 confirmed at their recommended defaults; the F-5 resolution is upheld.
+
 | # | Decision | Options | Recommended default |
 |---|---|---|---|
 | F-1 | Agent demo console surface for the 10×/3× beats | A hidden demo panel on `/armed` (recommended — keeps the route list frozen) vs a separate route (violates "no other routes") | Hidden demo panel gated by `?demo=1`, driving `POST /api/orders/build`/`submit` |

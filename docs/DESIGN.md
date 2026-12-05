@@ -289,6 +289,8 @@ Deadline: 2026-12-08 21:00 UTC (4:00 pm ET). Order is risk-front-loaded; each st
 
 ## 17. Builder-settled assumptions versus RECTOR-only decisions
 
+**Resolved at the approval gate (RECTOR, 2026-12-05):** the D-table defaults below and the UI/FE decisions were confirmed unchanged; kill authority Owner-only; tripwire on-chain at order time; fork hosted lab-run behind a tunnel; agent auth typed signed order-intent; the program spec becomes the seventh document `PROGRAM-SPEC.md`. See DESIGN-ADR ADR-11's resolution note.
+
 **Builder-settled** (settled here; a sensible builder proceeds without asking): SDK pins — `@ellipsis-labs/rise` 0.13.0 (TypeScript SDK) and `phoenix-rise` 0.17.0 (Rust CPI crate, facade `features = ["cpi"]`; both released 2026-12-04, `04` L106 and `11` [P27]) — these are two artefacts, not a contradiction, per `11-write-paths-and-hooks.md` §4.3; LiteSVM fixture layout; tolerance value for G-5 within the published band; Redis key naming; SSE reconnect interval (≤ 800 s); the 60-minute StaleBaseline threshold (from S-11); event-ledger keying `(signature, ix index)`; fork RPC routing mechanics.
 
 **Open RECTOR decisions** (pre-loaded in contract §7B; each with a recommended default — none resolved silently):

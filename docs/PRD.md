@@ -214,6 +214,8 @@ Legend: **PROMOTE-TO-GOAL** in-slice · **KEEP-OUT** never · **HACKATHON-ONLY**
 
 ## 12. Open RECTOR decisions
 
+**Resolved at the approval gate (RECTOR, 2026-12-05):** all rows confirmed at their recommended defaults — see DESIGN-ADR ADR-11's resolution note.
+
 No implementation plan is authorized by this PRD alone. Defaults are recommendations, not choices.
 
 | # | Decision | Options | Recommended default |

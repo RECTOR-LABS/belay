@@ -277,6 +277,8 @@ Alert format (Phase 1 delivery, fixed now): subject "belay — {plain words}", b
 
 ## 12. Open RECTOR decisions
 
+**Resolved at the approval gate (RECTOR, 2026-12-05):** U-1…U-4 confirmed at their recommended defaults.
+
 Carried decisions (PRD §12) with UI consequences; UI-specific ones below. None resolved silently.
 
 | # | Decision | Options | Recommended default |
