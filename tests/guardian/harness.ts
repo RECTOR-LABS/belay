@@ -234,7 +234,7 @@ export function expectAbort(txSig, errorName) {
 // Returns the derived PDAs plus the rope sent. Requires the IDL instruction; until
 // Task 3 regenerates it this throws — its test is the plan-mandated skip.
 export async function delegateAndArm(opts = {}) {
-  const { litesvm, payer, owner } = await defaultEnv();
+  const { litesvm, payer, owner } = opts.fixture ?? (await defaultEnv());
   const rope = { ...DEMO_ROPE, ...opts.rope };
   const ownerAddress = opts.owner ?? owner.address;
   const policy = policyPda(ownerAddress);

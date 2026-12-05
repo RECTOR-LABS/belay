@@ -28,9 +28,10 @@ function eventLog(name, payloadBytes) {
 // Skipped until Task 3 lands `create_policy_and_delegate` (plan-mandated time-boxed skip;
 // Task 3 un-skips this in its Step 4).
 test("delegateAndArm returns PDAs derivable from the PROGRAM-SPEC §4 seeds", { skip: "create_policy_and_delegate lands in Task 3" }, async () => {
-  const { owner } = await loadFixture();
+  const fixture = await loadFixture();
+  const { owner } = fixture;
 
-  const { policyPda: landedPolicy, authorityPda: landedAuthority } = await delegateAndArm({ traderAccount: owner.address });
+  const { policyPda: landedPolicy, authorityPda: landedAuthority } = await delegateAndArm({ fixture, traderAccount: owner.address });
 
   strictEqual(landedPolicy, policyPda(owner.address));
   strictEqual(landedAuthority, authorityPda(owner.address));
