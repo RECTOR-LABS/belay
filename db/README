@@ -1,1 +1,5 @@
-// db/ — Drizzle schema + migrations live here (Task 2+). Empty this task.
+db/ — the Neon system of record (SPEC-BE §4):
+- schema.ts: Drizzle tables (policies, events, refusals, snapshots,
+  order_records, cursors, deliveries).
+- repos/: repository modules (ledger.ts — idempotent ledger + cursors).
+- drizzle/: generated SQL migrations (drizzle-kit generate).
