@@ -3,8 +3,10 @@
 // A-1/A-3) → XADD to the events:{policy} Redis Stream with a MAXLEN cap →
 // monotonic cursor advance. A duplicate delivery (ledger insert returns
 // false) writes NOTHING further — exactly one ledger row AND one stream
-// entry per event (Review Focus #1). Refusal rows are slot-guarded (§7.3,
-// A-4) and derive from the paired ledger event_id.
+// entry per event for NEW rows (Review Focus #1); KNOWN redeliveries
+// (ledger row already present) complete their remaining stages idempotently
+// instead of short-circuiting (§9 Delivery semantics). Refusal rows derive
+// from the paired ledger event_id.
 //
 // Redis seam (controller ruling): the stream client sits behind the narrow
 // StreamClient interface; production targets the real Upstash Redis
@@ -12,7 +14,7 @@
 // run against an in-memory implementation. No credentials are read at
 // import time; the production client is constructed on demand.
 import { createHash } from "node:crypto";
-import { createCursors, type CursorRepo, type LedgerEventInput } from "../../db/repos/ledger.ts";
+import { createCursors, type CursorRepo, type LedgerEventInput, type LedgerRepo } from "../../db/repos/ledger.ts";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { LedgerKind } from "../../shared/schemas/enums.ts";
@@ -102,9 +104,7 @@ export interface IngestedEvent {
 
 export interface IngestDeps {
   db: Db;
-  ledger: {
-    insert(event: LedgerEventInput): Promise<boolean>;
-  };
+  ledger: LedgerRepo;
   cursors?: CursorRepo;
   stream: StreamClient;
 }
@@ -164,23 +164,46 @@ export function createIngest(deps: IngestDeps) {
     // per A11, so deterministic across deploys) AND the id appends the
     // kind: `${signature}:${ixIndex}:${kind}`. The kind ordinal keeps the
     // DB-enforced (network, signature, ix_index) UNIQUE from collapsing
-    // co-tx pairs (order: SnapshotWritten + OrderSettled; kill:
-    // PolicyTransition + Tripped); the kind in the id keeps the id
-    // self-describing. All co-tx pairs in the committed program are
-    // distinct kinds, so the pair stays unambiguous.
+    // DISTINCT-KIND co-tx pairs (order: SnapshotWritten + OrderSettled;
+    // kill: PolicyTransition + Tripped); the kind in the id keeps the id
+    // self-describing. KNOWN RESIDUAL (same-kind co-tx repeats): two
+    // Guardian ixs of the SAME event kind in one tx (e.g. bundled
+    // order/set_limits/rearm per §8 /api/delegate/build multi-ix builds)
+    // still collapse under (signature, kind-ordinal) identity — the second
+    // real event would triple-unique-reject and drop. This holds until
+    // ix-level attribution lands (Task 6/7 pointer); RECTOR sign-off item
+    // names it explicitly.
     const ixIndex = (LedgerKind.options as readonly string[]).indexOf(kind);
     const eventId = `${signature}:${ixIndex}:${kind}`;
 
-    // §7.3 slot monotonicity guard (A-4): an older-slot write is dropped
-    // before ANY state is touched — ledger, refusal row and stream all stay
-    // untouched on a reorged delivery.
+    // Existence-first redelivery (§9 Delivery semantics): a KNOWN event
+    // (ledger row already present — the first delivery committed it but a
+    // downstream stage failed, and a higher-slot event may have advanced
+    // the cursor since) must COMPLETE its remaining stages idempotently —
+    // the §7.3 slot guard applies to NEW rows only, never to a redelivery
+    // of an already-committed event (else the un-acked refusal write is
+    // orphaned forever, A-3).
     const cur = cursorKey(policyPda);
+    const network = update.network ?? DEFAULT_NETWORK;
+    const known = await deps.ledger.byId(eventId, network);
+    if (known !== null) {
+      // Idempotent completion: the refusal write no-ops on its derived id.
+      const refusal = refusalFromGuardianPayload(payload, eventId);
+      if (refusal) await ingestRefusal(deps.db, refusal);
+      // XADD on duplicate stays open BY CONTRACT for Tasks 8/9 (at-least-
+      // once append + reader-side event_id dedupe) — violation-driven gap,
+      // NOT an accepted §10 mode.
+      return { outcome: "duplicate", eventId };
+    }
+
+    // §7.3 slot monotonicity guard (A-4), scoped to NEW rows: an unseen
+    // older-slot write is dropped before ANY state is touched — ledger,
+    // refusal row and stream all stay untouched on a reorged delivery.
     const last = await cursors.get(cur.stream, cur.entity);
     if (last !== null && update.slot < last.lastSlot) {
       return { outcome: "stale_slot" };
     }
 
-    const network = update.network ?? DEFAULT_NETWORK;
     const stored =
       kind === "Refusal" && payload.details !== undefined
         ? { reason: payload.reason, agentKey: payload.agentKey, details: payload.details }

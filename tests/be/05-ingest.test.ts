@@ -101,10 +101,12 @@ test("slot_guard_drops_reorged_writes", async () => {
   assert.equal((await db.select({ n: count() }).from(refusals))[0].n, 1);
   assert.equal(stream.entries(`events:${POLICY}`).length, 1);
 
-  // A reorged write: the same Guardian event resurfacing at an OLDER slot
-  // (§7.3 slot monotonicity, A-4 stored slots never decrease per entity).
+  // A reorged write: an UNSEEN event resurfacing at an OLDER slot (§7.3
+  // slot monotonicity, A-4 stored slots never decrease per entity). Known
+  // redeliveries are handled BEFORE this guard (existence-first, R2-F1) —
+  // this guard is for NEW rows only.
   const reorged = guardianUpdate(
-    { ...decodedRefusal(), slot: 310000099 },
+    { ...decodedRefusal(), signature: "F0rkReorgSig111111111111111111111111111111111111111", slot: 310000099 },
     { slot: 310000099 },
   );
   const second = await ingest.process(reorged, POLICY);
@@ -297,4 +299,44 @@ test("setIfGreater_advances_conditionally_and_inserts_absent", async () => {
   assert.equal((await cursorsRepo.get("s", "e"))?.lastSlot, 300);
   assert.equal(await cursorsRepo.setIfGreater("s", "e", 400, 1), true, "newer advance lands");
   assert.equal((await cursorsRepo.get("s", "e"))?.lastSlot, 400);
+});
+
+test("orphaned_refusal_completes_after_cursor_advanced", async () => {
+  // R2-F1 exact scenario: first delivery commits the ledger row but loses
+  // the refusal write (no ack) → a higher-slot event advances the cursor →
+  // redelivery of the original. Existence-first: the KNOWN event skips the
+  // slot guard and completes idempotently — refusal row lands, no
+  // duplicate ledger row. (The refusal-write failure is simulated by
+  // pre-inserting the ledger row alone, then advancing the cursor via a
+  // higher-slot event, then redelivering.)
+  const { db, ingest } = await setup();
+  const ledger = createLedger(db);
+  await ledger.insert({
+    eventId: `${REFUSAL_SIG}:2:Refusal`, // ixIndex = LedgerKind ordinal
+    signature: REFUSAL_SIG,
+    ixIndex: 2,
+    policyPda: POLICY,
+    slot: 310000100,
+    kind: "Refusal",
+    payload: { reason: "StaleBaseline" },
+    digestSha256: "cc".repeat(32),
+    network: FORK,
+  });
+
+  // Higher-slot event advances the cursor past the refusal's slot.
+  const later = await ingest.process(
+    guardianUpdate({ event: "Tripped", signature: "F0rkTrippedSig111111111111111111111111111111111111", slot: 310000200 }, { slot: 310000200 }),
+    POLICY,
+  );
+  assert.equal(later.outcome, "written");
+
+  // Redelivery of the orphaned refusal: NOT stale_slot — it completes.
+  const result = await ingest.process(guardianUpdate(decodedRefusal()), POLICY);
+  assert.notEqual(result.outcome, "stale_slot", "known redelivery must skip the slot guard");
+  assert.equal(result.outcome, "duplicate");
+  const rows = await db.select().from(refusals).where(eq(refusals.policyPda, POLICY));
+  assert.equal(rows.length, 1, "redelivery completes the orphaned refusal row");
+  assert.equal(rows[0].id, `refusal:${REFUSAL_SIG}:2:Refusal`);
+  // No duplicate ledger row; the reorg guard still applies to NEW rows.
+  assert.equal((await db.select({ n: count() }).from(events))[0].n, 2);
 });

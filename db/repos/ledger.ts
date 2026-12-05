@@ -56,7 +56,20 @@ function toRow(r: typeof events.$inferSelect): LedgerEventRow {
   };
 }
 
-export function createLedger(db: Db) {
+export interface LedgerRepo {
+  insert(event: LedgerEventInput): Promise<boolean>;
+  /** One ledger row by event_id (network-scoped), null when absent. */
+  byId(eventId: string, network?: string): Promise<LedgerEventRow | null>;
+  page(
+    policy: string,
+    cursor: string | null,
+    limit: number,
+    network?: string,
+  ): Promise<{ events: LedgerEventRow[]; nextCursor: string | null }>;
+  bySlotRange(policy: string, from: number, to: number, network?: string): Promise<LedgerEventRow[]>;
+}
+
+export function createLedger(db: Db): LedgerRepo {
   return {
     /** Idempotent by event_id (§9): true iff this call inserted the row. */
     async insert(event: LedgerEventInput): Promise<boolean> {
@@ -76,6 +89,15 @@ export function createLedger(db: Db) {
         .onConflictDoNothing()
         .returning();
       return inserted.length > 0;
+    },
+
+    async byId(eventId: string, network: string = DEFAULT_NETWORK) {
+      const rows = await db
+        .select()
+        .from(events)
+        .where(and(eq(events.eventId, eventId), eq(events.network, network)))
+        .limit(1);
+      return rows.length > 0 ? toRow(rows[0]) : null;
     },
 
     /**
@@ -245,6 +267,7 @@ function getDb(): Db {
 
 export const ledger = {
   insert: (event: LedgerEventInput) => createLedger(getDb()).insert(event),
+  byId: (eventId: string, network?: string) => createLedger(getDb()).byId(eventId, network),
   page: (
     policy: string,
     cursor: string | null,
