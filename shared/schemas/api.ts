@@ -142,9 +142,36 @@ export const RescueReceipt = z.object({
   postState: TripState,
 });
 
+// §13 G-7 finding fields (verbatim): `{oracleAgeSlots,
+// venueAcceptedRiskIncrease: true|false|unknown, venueAcceptedReduceOnly,
+// signature, slot, measuredAt}` — an acceptance arm may be genuinely
+// unresolvable on the fork, hence `unknown` (never a guessed boolean).
+export const VenueAccepted = z.union([z.boolean(), z.literal("unknown")]);
+
+export const VenueFinding = z.object({
+  oracleAgeSlots: z.number().int().nonnegative(),
+  venueAcceptedRiskIncrease: VenueAccepted,
+  venueAcceptedReduceOnly: VenueAccepted,
+  signature: z.string().min(1),
+  slot: z.number().int().nonnegative(),
+  measuredAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), {
+    message: "measuredAt must be an ISO-8601 timestamp",
+  }),
+});
+
 // GET /api/venue-finding → the recorded G-7 venue finding, `null` until
 // measured (honesty rule).
-export const VenueFindingResponse = z.union([z.object({}).loose(), z.null()]);
+export const VenueFindingResponse = z.union([VenueFinding, z.null()]);
+
+// POST /api/venue-finding — SERVER-ONLY ingest ack (the gate session, not a
+// §8 frontend endpoint; the frontend never calls an endpoint §8 does not
+// define). Response carries asOf + network per the §8 preamble.
+export const VenueFindingIngestAck = z.object({
+  stored: z.literal(true),
+  finding: VenueFinding,
+  asOf: AsOf,
+  network: ForkNetwork,
+});
 
 // GET /api/health → {ledgerLag, daemonHeartbeat, cursorLag, freshness}
 export const HealthResponse = z.object({
@@ -170,6 +197,7 @@ export const Schemas = {
   rescue: RescueReceipt,
   kill: Receipt,
   venueFinding: VenueFindingResponse,
+  venueFindingIngest: VenueFindingIngestAck,
   health: HealthResponse,
   receipt: Receipt,
   asOf: AsOf,
@@ -181,6 +209,9 @@ export const Schemas = {
 } as const;
 
 export type AsOf = z.infer<typeof AsOf>;
+export type VenueFinding = z.infer<typeof VenueFinding>;
+export type VenueFindingResponse = z.infer<typeof VenueFindingResponse>;
+export type VenueFindingIngestAck = z.infer<typeof VenueFindingIngestAck>;
 export type PreflightCheck = z.infer<typeof PreflightCheck>;
 export type Receipt = z.infer<typeof Receipt>;
 export type DomainRefusal = z.infer<typeof DomainRefusal>;
@@ -196,5 +227,4 @@ export type DelegateBuildResponse = z.infer<typeof DelegateBuildResponse>;
 export type AccountBuildResponse = z.infer<typeof AccountBuildResponse>;
 export type AccountResponse = z.infer<typeof AccountResponse>;
 export type RescueReceipt = z.infer<typeof RescueReceipt>;
-export type VenueFindingResponse = z.infer<typeof VenueFindingResponse>;
 export type HealthResponse = z.infer<typeof HealthResponse>;

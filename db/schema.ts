@@ -164,3 +164,23 @@ export const deliveries = pgTable("deliveries", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// §13 G-7 venue finding — the recorded venue-side stale-oracle measurement
+// (Task 8). Singleton per network: measured on the fork Day 1 (the finding's
+// provenance per §9 fork-RPC targeting), so the PK is `network`; re-ingested
+// gate evidence updates the record (latest measurement wins, `measured_at`
+// carries age). Acceptance arms are JSONB holding the exact §13 value set
+// (`true | false | "unknown"`) so reads round-trip without string coercion;
+// validity is the Task 2 Zod union at the boundary (A11: closed value sets
+// are TEXT/JSONB at the DB, never pg-native enum types).
+export const venueFindings = pgTable("venue_findings", {
+  network: text("network").primaryKey(),
+  oracleAgeSlots: bigint("oracle_age_slots", { mode: "number" }).notNull(),
+  venueAcceptedRiskIncrease: jsonb("venue_accepted_risk_increase").notNull(),
+  venueAcceptedReduceOnly: jsonb("venue_accepted_reduce_only").notNull(),
+  signature: text("signature").notNull(),
+  slot: bigint("slot", { mode: "number" }).notNull(),
+  measuredAt: timestamp("measured_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

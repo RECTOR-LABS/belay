@@ -234,12 +234,28 @@ test("POST /api/rescue body parses the rescue receipt", () => {
 test("GET /api/venue-finding allows null until the G-7 measurement exists", () => {
   assert.equal(Schemas.venueFinding.parse(null), null);
   const finding = Schemas.venueFinding.parse({
-    venue: "phoenix",
-    finding: "fork venue viable",
-    network: "mainnet-fork",
+    oracleAgeSlots: 12,
+    venueAcceptedRiskIncrease: false,
+    venueAcceptedReduceOnly: true,
+    signature: "G7ForkMeasurementSig111111111111111111111111",
+    slot: 310000900,
+    measuredAt: "2026-12-06T02:45:00.000Z",
   });
   assert.ok(finding !== null);
-  assert.equal(finding.venue, "phoenix");
+  assert.equal(finding.oracleAgeSlots, 12);
+  assert.equal(finding.venueAcceptedRiskIncrease, false);
+  // An acceptance arm may be genuinely unresolvable on the fork (§13).
+  const unknown = Schemas.venueFinding.parse({
+    oracleAgeSlots: 0,
+    venueAcceptedRiskIncrease: "unknown",
+    venueAcceptedReduceOnly: "unknown",
+    signature: "G7ForkMeasurementSig111111111111111111111111",
+    slot: 310000901,
+    measuredAt: "2026-12-06T02:50:00.000Z",
+  });
+  assert.ok(unknown !== null);
+  assert.equal(unknown.venueAcceptedRiskIncrease, "unknown");
+  assert.throws(() => Schemas.venueFinding.parse({ venue: "phoenix", finding: "guessed" }));
 });
 
 test("GET /api/health freshness is the §4 closed enum", () => {

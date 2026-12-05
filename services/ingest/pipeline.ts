@@ -9,10 +9,11 @@
 // from the paired ledger event_id.
 //
 // Redis seam (controller ruling): the stream client sits behind the narrow
-// StreamClient interface; production targets the real Upstash Redis
-// Streams REST surface (XADD … MAXLEN ~ N — §9, Upstash row in §1), tests
-// run against an in-memory implementation. No credentials are read at
-// import time; the production client is constructed on demand.
+// StreamClient interface (XADD + XREAD); production targets the real Upstash
+// Redis Streams REST surface (XADD … MAXLEN ~ N — §9, XREAD with stream-ID
+// resume — §3 stage 6), tests run against an in-memory implementation. No
+// credentials are read at import time; the production client is constructed
+// on demand.
 import { createHash } from "node:crypto";
 import { createCursors, type CursorRepo, type LedgerEventInput, type LedgerRepo } from "../../db/repos/ledger.ts";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
@@ -27,6 +28,11 @@ type Db = PgliteDatabase | PostgresJsDatabase;
 // Neon ledger is the system of record. ~ approximate trim (Upstream XADD).
 export const STREAM_MAXLEN = 1_000;
 
+export interface StreamEntry {
+  id: string;
+  fields: Record<string, string>;
+}
+
 export interface StreamClient {
   /** Append one entry; returns the stream id. Cap per §9 (MAXLEN ~ N). */
   xadd(
@@ -34,6 +40,17 @@ export interface StreamClient {
     fields: Record<string, string>,
     opts?: { maxlen?: number },
   ): Promise<string>;
+  /**
+   * §3 stage 6 (Relay): entries with an id strictly greater than the resume
+   * cursor. Cursor "$" = live-from-now (nothing already stored replays);
+   * "0" = the whole retained stream. Production form:
+   * XREAD [BLOCK ms] STREAMS key… id… — Upstash returns each entry's fields
+   * as a flat [field, value, …] array.
+   */
+  xread(
+    streams: { key: string; id: string }[],
+    opts?: { blockMs?: number },
+  ): Promise<StreamEntry[]>;
 }
 
 /**
@@ -63,6 +80,32 @@ export function upstashStreamClient(url = process.env.UPSTASH_REDIS_REST_URL, to
         throw new Error(`Upstash XADD error: ${body.error ?? "no result id"}`);
       }
       return body.result;
+    },
+    async xread(streams, opts) {
+      const cmd = ["XREAD"];
+      if (opts?.blockMs) cmd.push("BLOCK", String(opts.blockMs));
+      cmd.push("STREAMS", ...streams.map((s) => s.key), ...streams.map((s) => s.id));
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(cmd),
+      });
+      if (!res.ok) throw new Error(`Upstash XREAD failed: ${res.status}`);
+      const body = (await res.json()) as { result?: unknown; error?: string };
+      if (body.error) throw new Error(`Upstash XREAD error: ${body.error}`);
+      // result: [[key, [[id, [field, value, …]], …]], …] | null (nothing new).
+      const result = body.result as [string, [string, string[]][]][] | null;
+      if (!result) return [];
+      const byKey = new Map(result.map(([key, entries]) => [key, entries]));
+      const out: StreamEntry[] = [];
+      for (const s of streams) {
+        for (const [id, flat] of byKey.get(s.key) ?? []) {
+          const fields: Record<string, string> = {};
+          for (let i = 0; i + 1 < flat.length; i += 2) fields[flat[i]] = flat[i + 1];
+          out.push({ id, fields });
+        }
+      }
+      return out;
     },
   };
 }

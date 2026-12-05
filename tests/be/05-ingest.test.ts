@@ -16,7 +16,8 @@ import { count, eq } from "drizzle-orm";
 
 import { createLedger, createCursors } from "../../db/repos/ledger.ts";
 import { events, refusals } from "../../db/schema.ts";
-import { createIngest, upstashStreamClient, type StreamClient } from "../../services/ingest/pipeline.ts";
+import { createIngest, upstashStreamClient } from "../../services/ingest/pipeline.ts";
+import { memStream } from "./helpers/mem-stream.ts";
 import { createConsumer } from "../../services/ingest/consumer.ts";
 import { refusalFromGuardianPayload } from "../../services/ingest/refusal-ingest.ts";
 import { decodeGuardianEventLine, guardianEventPayload } from "../../services/venue/guardian-events.ts";
@@ -46,28 +47,9 @@ async function freshDb() {
   return db;
 }
 
-// In-memory Redis Streams seam: same contract as the production client —
-// append to a capped stream, entries addressable by an id (§9: Redis Stream
-// IDs are the resume cursor, not a ledger).
-function memStream() {
-  const streams = new Map<string, { id: string; fields: Record<string, string> }[]>();
-  let seq = 0;
-  const client: StreamClient & { entries(stream: string): { id: string; fields: Record<string, string> }[] } = {
-    async xadd(stream, fields, opts) {
-      const list = streams.get(stream) ?? [];
-      if (opts?.maxlen && list.length >= opts.maxlen) list.shift();
-      const id = `${++seq}-0`;
-      list.push({ id, fields });
-      streams.set(stream, list);
-      return id;
-    },
-    entries(stream) {
-      return streams.get(stream) ?? [];
-    },
-  };
-  return client;
-}
-
+// In-memory Redis Streams seam: shared helper (tests/be/helpers/mem-stream.ts),
+// same contract as the production client — append to a capped stream, entries
+// addressable by an id (§9: Redis Stream IDs are the resume cursor, not a ledger).
 function guardianUpdate(payload: Record<string, unknown>, overrides: Partial<VenueUpdate> = {}): VenueUpdate {
   return {
     channel: "guardian_event",

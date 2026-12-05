@@ -1,0 +1,304 @@
+// tests/be/08-stream.test.ts — Task 8 contract tests: the SSE relay
+// (SPEC-BE §3 stage 6, §8 row 11) and the G-7 venue-finding singleton
+// (§8 row 13, §13). Hermetic: PGlite + real migrations + the shared
+// in-memory Redis Streams seam (tests/be/helpers/mem-stream.ts) — NO live
+// Redis, NO fork/RPC/socket contact; the timed gate session owns the real
+// measurement, so the GET is pinned null here. Resume semantics:
+// `Last-Event-ID` is the Redis stream-ID cursor; frames are LedgerEvent
+// payloads parsed against shared/schemas/events.ts (no JSON envelope);
+// the forced-close rollover reconnects with the cursor and reconciles the
+// missed window through /api/events's cursor contract (Review Focus #3).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+
+import { createCursors, createLedger, type LedgerRepo } from "../../db/repos/ledger.ts";
+import { createIngest, upstashStreamClient, type IngestResult, type StreamEntry } from "../../services/ingest/pipeline.ts";
+import { createRelay } from "../../services/relay.ts";
+import { createVenueFindingApi } from "../../services/venue-finding.ts";
+import { createReadModel } from "../../services/readmodel.ts";
+import { decodeGuardianEventLine, guardianEventPayload } from "../../services/venue/guardian-events.ts";
+import type { VenueUpdate } from "../../services/venue/types.ts";
+import { EventsEnvelope, LedgerEvent } from "../../shared/schemas/events.ts";
+import { Schemas } from "../../shared/schemas/api.ts";
+import { memStream, type MemStream } from "./helpers/mem-stream.ts";
+
+const FORK = "mainnet-fork";
+const POLICY = "Po1icyRe1ay11111111111111111111111111111111";
+const NOW = new Date("2026-12-06T03:00:00.000Z");
+const TOKEN = "gate-secret";
+
+// Monotonic across ALL ingestN calls in this file — the §7.3 slot guard
+// drops any NEW row whose slot regresses the ingest cursor.
+let slotTick = 0;
+
+// Real encoded Guardian Refusal event (mandatory reuse: parsing goes
+// through the shared BorshCoder decoder — tests/be/04/05 pin the same line).
+const REFUSAL_DATA_LINE =
+  "Program data: n/fH9veUz7wBYgN4nwVFEoto85/UQi6wgkv10hcwwAKCVT8jZChgjILkOXoSAAAAAAAAAAAAAAA=";
+
+async function freshDb() {
+  const client = new PGlite();
+  const db = drizzle(client);
+  await migrate(db, { migrationsFolder: "db/drizzle" });
+  return db;
+}
+
+function guardianUpdate(payload: Record<string, unknown>, slot: number): VenueUpdate {
+  return {
+    channel: "guardian_event",
+    network: FORK,
+    freshness: "live",
+    slot,
+    at: NOW.toISOString(),
+    payload,
+  };
+}
+
+async function setup() {
+  const db = await freshDb();
+  const stream = memStream();
+  const ingest = createIngest({
+    db,
+    ledger: createLedger(db),
+    cursors: createCursors(db),
+    stream,
+  });
+  return { db, stream, ingest };
+}
+
+/** Ingest `n` distinct Refusal events through the real pipeline (distinct signatures, ascending slots). */
+async function ingestN(
+  ingest: { process(update: VenueUpdate, policyPda: string): Promise<IngestResult> },
+  n: number,
+  salt = "",
+) {
+  const streamIds: string[] = [];
+  const eventIds: string[] = [];
+  const slots: number[] = [];
+  for (let i = 1; i <= n; i++) {
+    const decoded = decodeGuardianEventLine(REFUSAL_DATA_LINE);
+    assert.ok(decoded, "fixture line decodes as a Guardian event");
+    const signature = `Re1aySig${salt}${i}${"1".repeat(20)}${i}`;
+    const slot = ++slotTick * 100;
+    const res = await ingest.process(guardianUpdate(guardianEventPayload(decoded, signature, POLICY), slot), POLICY);
+    assert.equal(res.outcome, "written");
+    streamIds.push(res.streamId!);
+    eventIds.push(res.eventId!);
+    slots.push(slot);
+  }
+  return { streamIds, eventIds, slots };
+}
+
+function relayDeps(stream: MemStream, ledger: LedgerRepo) {
+  return {
+    stream,
+    ledger,
+    now: () => NOW,
+    network: FORK,
+    retryMs: 5000,
+    blockMs: 5000,
+    pollMs: 5, // hermetic seam returns instantly — small idle sleep keeps the loop responsive
+    softCloseMs: 60_000,
+  };
+}
+
+/** Read `count` SSE frames, then abort (the client hangs up / the relay is torn down). */
+async function readFrames(
+  res: Response,
+  count: number,
+  ac: AbortController,
+): Promise<{ id: string; data: unknown }[]> {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const seen = new Set<string>();
+  const frames: { id: string; data: unknown }[] = [];
+  while (frames.length < count) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    for (const m of buf.matchAll(/id: (\S+)\ndata: (.+?)\n\n/g)) {
+      if (!seen.has(m[1])) {
+        seen.add(m[1]);
+        frames.push({ id: m[1], data: JSON.parse(m[2]) });
+      }
+    }
+  }
+  ac.abort(); // forced close — the relay loop must unwind and close the body
+  const tail = await reader.read(); // resolves {done: true} once the relay closes
+  assert.equal(tail.done, true, "relay closes the body after the client hangs up");
+  return frames;
+}
+
+test("stream_replays_from_last_event_id", async () => {
+  const { db, stream, ingest } = await setup();
+  const ledger = createLedger(db);
+  const { streamIds, eventIds, slots } = await ingestN(ingest, 3);
+  const relay = createRelay(relayDeps(stream, ledger));
+
+  // Malformed input is class (i) — 400, never a broken stream.
+  const noPolicy = await relay.stream("", null, {});
+  assert.equal(noPolicy.status, 400);
+  const badCursor = await relay.stream(POLICY, "not-a-stream-id", {});
+  assert.equal(badCursor.status, 400);
+
+  // Resume: everything strictly AFTER the Last-Event-ID cursor, slot-ascending.
+  const ac = new AbortController();
+  const res = await relay.stream(POLICY, streamIds[0], { signal: ac.signal });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /^text\/event-stream/);
+
+  const frames = await readFrames(res, 2, ac);
+  assert.deepEqual(frames.map((f) => f.id), [streamIds[1], streamIds[2]]);
+  for (let i = 0; i < 2; i++) {
+    // The frame IS the LedgerEvent wire payload — parsed against the shared
+    // schema, no JSON envelope.
+    const ev = LedgerEvent.parse(frames[i].data);
+    assert.equal(ev.eventId, eventIds[i + 1]);
+    assert.equal(ev.slot, slots[i + 1]);
+    assert.equal(ev.kind, "Refusal");
+    assert.ok(ev.receivedAt.endsWith("Z"));
+    assert.ok(ev.digestSha256.length === 64);
+  }
+
+  // Explicit "0" cursor replays the whole retained stream (§9 Replay).
+  const ac0 = new AbortController();
+  const all = await readFrames(await relay.stream(POLICY, "0", { signal: ac0.signal }), 3, ac0);
+  assert.deepEqual(all.map((f) => f.id), streamIds);
+  assert.deepEqual(
+    all.map((f) => LedgerEvent.parse(f.data).eventId),
+    eventIds,
+  );
+});
+
+test("stream_resumes_after_forced_close", async () => {
+  const { db, stream, ingest } = await setup();
+  const relay = createRelay(relayDeps(stream, createLedger(db)));
+
+  // Before the rollover: two events flow to the connected client.
+  const first = await ingestN(ingest, 2);
+  const ac1 = new AbortController();
+  const live = await relay.stream(POLICY, "0", { signal: ac1.signal });
+  const got = await readFrames(live, 2, ac1);
+  assert.deepEqual(got.map((f) => f.id), first.streamIds);
+
+  // Deployment rollover: the relay is torn down mid-stream (readFrames
+  // aborted it). The world keeps moving — two events land while it is down.
+  const missed = await ingestN(ingest, 2, "whi1eDown");
+
+  // Gap-fill leg (Review Focus #3): the missed window flows through
+  // /api/events's cursor contract — the ledger cursor from the last
+  // SSE-delivered event pages exactly the missed events, typed.
+  const rm = createReadModel({
+    db,
+    now: () => NOW,
+    equity: async () => ({ equityUsdCents: 0, slot: 400, at: NOW.toISOString(), freshness: "live" }),
+    positions: async () => [],
+  });
+  const gapRes = await rm.events(POLICY, `${first.slots[1]}:${first.eventIds[1]}`, 50);
+  assert.equal(gapRes.status, 200);
+  const gap = EventsEnvelope.parse(await gapRes.json());
+  assert.deepEqual(gap.events.map((e) => e.eventId), missed.eventIds);
+  // Exactly the missed window, nothing else: the page is history's tail, so
+  // nextCursor is null (FE pages until null — no more history to fill).
+  assert.equal(gap.nextCursor, null);
+
+  // Reconnect leg: the client resubscribes with Last-Event-ID — the stream
+  // resumes gap-free, delivering exactly the missed window (no replay, no skip).
+  const ac2 = new AbortController();
+  const resumed = await readFrames(await relay.stream(POLICY, first.streamIds[1], { signal: ac2.signal }), 2, ac2);
+  assert.deepEqual(resumed.map((f) => f.id), missed.streamIds);
+  assert.deepEqual(
+    resumed.map((f) => LedgerEvent.parse(f.data).eventId),
+    missed.eventIds,
+  );
+});
+
+test("venue_finding_null_until_measured", async () => {
+  const db = await freshDb();
+  let api = createVenueFindingApi({ db, now: () => NOW, ingestToken: TOKEN });
+
+  // Honesty rule (§13): null until measured — never a placeholder value.
+  const before = await api.get();
+  assert.equal(before.status, 200);
+  assert.equal(Schemas.venueFinding.parse(await before.json()), null);
+  assert.match(before.headers.get("x-as-of") ?? "", /mainnet-fork/);
+
+  const measurement = {
+    oracleAgeSlots: 12,
+    venueAcceptedRiskIncrease: false,
+    venueAcceptedReduceOnly: true,
+    signature: "G7ForkMeasurementSig111111111111111111111111",
+    slot: 310000900,
+    measuredAt: "2026-12-06T02:45:00.000Z",
+  };
+
+  // §13 protection: unconfigured secret fails closed; the POST is server-only.
+  const unconfigured = await createVenueFindingApi({ db, now: () => NOW }).ingest(measurement, TOKEN);
+  assert.equal(unconfigured.status, 503);
+  assert.equal((await api.ingest(measurement, null)).status, 401);
+  assert.equal((await api.ingest(measurement, "wrong")).status, 401);
+  // Malformed measurement with a valid token is class (i) — 400.
+  assert.equal((await api.ingest({ oracleAgeSlots: "many" }, TOKEN)).status, 400);
+  assert.equal((await api.ingest({ ...measurement, measuredAt: "not-a-date" }, TOKEN)).status, 400);
+
+  // The measurement stores durably (Neon in production — this test PGlite).
+  const posted = await api.ingest(measurement, TOKEN);
+  assert.equal(posted.status, 200);
+  const ack = Schemas.venueFindingIngest.parse(await posted.json());
+  assert.equal(ack.stored, true);
+  assert.deepEqual(ack.finding, Schemas.venueFinding.parse(measurement));
+  assert.equal(ack.network, FORK);
+
+  const after = await api.get();
+  assert.equal(after.status, 200);
+  assert.deepEqual(Schemas.venueFinding.parse(await after.json()), Schemas.venueFinding.parse(measurement));
+
+  // Durable (§9): a NEW service instance over the same DB sees it — nothing
+  // in function memory (Global Constraints).
+  const freshApi = createVenueFindingApi({ db, now: () => NOW, ingestToken: TOKEN });
+  const reread = Schemas.venueFinding.parse(await (await freshApi.get()).json());
+  assert.ok(reread !== null);
+  assert.equal(reread.oracleAgeSlots, 12);
+
+  // Re-measured evidence updates the singleton record (latest wins; measuredAt carries age).
+  const updated = {
+    ...measurement,
+    oracleAgeSlots: 40,
+    venueAcceptedRiskIncrease: "unknown" as const,
+    measuredAt: "2026-12-06T02:59:00.000Z",
+  };
+  assert.equal((await api.ingest(updated, TOKEN)).status, 200);
+  const latest = Schemas.venueFinding.parse(await (await api.get()).json());
+  assert.ok(latest !== null);
+  assert.equal(latest.oracleAgeSlots, 40);
+  assert.equal(latest.venueAcceptedRiskIncrease, "unknown");
+});
+
+test("upstash_xread_targets_flat_command_body", async () => {
+  const captured: { url: string; body: string; auth: string | undefined }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    captured.push({
+      url: String(url),
+      body: String(init?.body),
+      auth: (init?.headers as Record<string, string>)?.Authorization,
+    });
+    return new Response(JSON.stringify({ result: [["events:p1", [["5-0", ["event_id", "e5"]]]]] }), {
+      status: 200,
+    });
+  }) as typeof fetch;
+  try {
+    const client = upstashStreamClient("https://example.upstash.io", "tok");
+    const entries: StreamEntry[] = await client.xread([{ key: "events:p1", id: "4-0" }], { blockMs: 15000 });
+    const cmd = JSON.parse(captured[0].body);
+    assert.ok(Array.isArray(cmd) && !Array.isArray(cmd[0]), "flat command array, not the /pipeline 2-D form");
+    assert.deepEqual(cmd, ["XREAD", "BLOCK", "15000", "STREAMS", "events:p1", "4-0"]);
+    assert.deepEqual(entries, [{ id: "5-0", fields: { event_id: "e5" } }]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
