@@ -97,9 +97,9 @@ Judges scoring "could this be a real product that people will actually use?" wil
 | DR | Topic | Default | Details |
 |---|---|---|---|
 | DR-1 | Approach pick: the Guardian (§7B), not the Rescue (§7A) | §7A is the day-one fallback wedge only | ADR-1 |
-| DR-2 | Demo on a labelled mainnet fork; mainnet deploy as stretch; production domain `belay.rectorspace.com` | Fork floor; deploy only if CPI proves early | ADR-2, ADR-11 |
-| DR-3 | Brand `belay`; repo `RECTOR-LABS/belay`; brand assets demo-blocking | Chosen 2026-12-05 | ADR-12 |
-| DR-4 | Agent-scoped honesty: binds the signer, never the owner's wallet | Normative copy rule (S-10) | ADR-3 |
+| DR-2 | Demo on a labelled mainnet fork; mainnet deploy as stretch; production domain `belay.rectorspace.com` | Fork floor; deploy only if CPI proves early | ADR-7, ADR-13 |
+| DR-3 | Brand `belay`; repo `RECTOR-LABS/belay`; brand assets demo-blocking | Chosen 2026-12-05 | ADR-13 |
+| DR-4 | Agent-scoped honesty: binds the signer, never the owner's wallet | Normative copy rule (S-10) | ADR-2 |
 
 ---
 
