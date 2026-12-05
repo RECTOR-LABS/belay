@@ -36,6 +36,24 @@ pub struct Snapshot {
     pub slot: u64,
 }
 
+/// §5 closed writer set, in §5 order.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SnapshotWriter {
+    OrderPath,
+    Keeper,
+    Owner,
+}
+
+/// §4 `latest_snapshot` — carries the §5 writer that produced it; the promoted
+/// `baseline` is the three-field shape.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LatestSnapshot {
+    pub equity_usd_cents: u64,
+    pub taken_at: i64,
+    pub slot: u64,
+    pub writer: SnapshotWriter,
+}
+
 /// Rope argument carried by `create_policy_and_delegate` (§3.1) and later by
 /// `set_limits` (§3.2). USD integer cents; leverage is the post-fill cap.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
@@ -94,7 +112,7 @@ pub struct Policy {
     /// Latest pre-midnight snapshot (S-11, ADR-5); unset until one exists.
     pub baseline: Option<Snapshot>,
     /// Newest snapshot; becomes the baseline at the UTC-midnight crossing.
-    pub latest_snapshot: Option<Snapshot>,
+    pub latest_snapshot: Option<LatestSnapshot>,
     /// Last transition slot.
     pub updated_slot: u64,
     /// Arm-time slot (SPEC-BE §4 `created_slot`).
@@ -107,24 +125,25 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// Manual space: 8-byte Anchor discriminator is added by the account format.
-    /// Fields in declaration order, borsh layout (enum variants serialize as
-    /// u32; `Option` adds a 1-byte tag; the fixed allowlists carry a length byte).
-    pub const SPACE: usize = 32
-        + 4
+    /// Manual space: 8-byte Anchor discriminator + borsh fields. Borsh writes
+    /// enum variants as 1 byte, `Option` as a 1-byte tag (+24 for a full
+    /// `Snapshot`, +25 with the writer), fixed arrays without a length prefix.
+    pub const SPACE: usize = 8
+        + 32
+        + 1
         + 2
         + 4
         + 4
         + 8
         + 2
         + 1
-        + 4
+        + 1
         + (32 * MAX_MARKETS)
         + 1
         + (32 * MAX_AGENTS)
         + 1
         + (1 + 24)
-        + (1 + 24)
+        + (1 + 24 + 1)
         + 8
         + 8
         + 8
@@ -190,4 +209,51 @@ pub fn apply_rope(
     policy.bumps = [bump_policy, bump_authority];
     policy.updated_slot = slot;
     policy.created_slot = slot;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: a fully populated policy — both snapshot slots `Some` with a
+    /// full shape — must serialize exactly into `SPACE` (plus discriminator).
+    /// A `None`-heavy policy masks an under-counted const.
+    #[test]
+    fn filled_policy_serializes_into_space() {
+        let mut policy = Policy {
+            owner_wallet: Pubkey::new_from_array([7; 32]),
+            delegate_state: DelegateState::PolicyPda,
+            max_leverage: 5,
+            max_notional_per_market_bp: 10_000,
+            max_notional_total_bp: 10_000,
+            daily_loss_limit_usd_cents: 50_000,
+            max_slippage_bp: 500,
+            auto_close_enabled: true,
+            trip_state: TripState::ReduceOnly,
+            markets_allowlist: [Pubkey::new_from_array([1; 32]); MAX_MARKETS],
+            markets_allowlist_len: MAX_MARKETS as u8,
+            agents_allowlist: [Pubkey::new_from_array([2; 32]); MAX_AGENTS],
+            agents_allowlist_len: MAX_AGENTS as u8,
+            baseline: Some(Snapshot {
+                equity_usd_cents: 1,
+                taken_at: 2,
+                slot: 3,
+            }),
+            latest_snapshot: Some(LatestSnapshot {
+                equity_usd_cents: 4,
+                taken_at: 5,
+                slot: 6,
+                writer: SnapshotWriter::Owner,
+            }),
+            updated_slot: 7,
+            created_slot: 8,
+            tripwire_stale_slots: 30,
+            tripwire_divergence_bp: 100,
+            bumps: [254, 255],
+        };
+        policy.markets_allowlist[MAX_MARKETS - 1] = Pubkey::new_from_array([9; 32]);
+        let mut buf = Vec::new();
+        policy.serialize(&mut buf).unwrap();
+        assert_eq!(buf.len() + 8, Policy::SPACE);
+    }
 }
