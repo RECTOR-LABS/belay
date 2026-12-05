@@ -8,6 +8,6 @@ export async function GET() {
     ledgerLag: "unknown",
     daemonHeartbeat: "unknown",
     cursorLag: "unknown",
-    freshness: "unknown",
+    freshness: "stale",
   });
 }

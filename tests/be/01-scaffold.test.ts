@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { env } from "../../shared/env.ts";
 import { GET } from "../../app/api/health/route.ts";
-import { HealthResponse } from "../../shared/schemas/health.ts";
+import { HealthResponse } from "../../shared/schemas/api.ts";
 
 // env() contract: constructing the config in an environment where a required
 // var name is absent must throw an error that NAMES the missing var. The
@@ -44,7 +44,7 @@ test("health route returns the SPEC-BE §8 shape (values stubbed unknown)", asyn
   assert.equal(body.ledgerLag, "unknown");
   assert.equal(body.daemonHeartbeat, "unknown");
   assert.equal(body.cursorLag, "unknown");
-  assert.equal(body.freshness, "unknown");
+  assert.equal(body.freshness, "stale"); // §4 enum has no "unknown"; unwired probes → stale
 });
 
 test("shared health schema validates the §8 shape", () => {
@@ -52,7 +52,7 @@ test("shared health schema validates the §8 shape", () => {
     ledgerLag: "unknown",
     daemonHeartbeat: "unknown",
     cursorLag: "unknown",
-    freshness: "unknown",
+    freshness: "stale",
   });
-  assert.equal(parsed.freshness, "unknown");
+  assert.equal(parsed.freshness, "stale");
 });
