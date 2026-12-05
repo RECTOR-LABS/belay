@@ -14,7 +14,7 @@ import { events, cursors as cursorsTable } from "../schema.ts";
 const DEFAULT_NETWORK = "mainnet-fork";
 
 // Repos run on either Neon (postgres-js) or embedded PG (PGlite tests).
-type Db = PgliteDatabase | PostgresJsDatabase;
+export type Db = PgliteDatabase | PostgresJsDatabase;
 
 export interface LedgerEventInput {
   eventId: string; // (signature, ix_index)
@@ -259,7 +259,7 @@ export function createCursors(db: Db): CursorRepo {
 
 // Prod singleton bound to DATABASE_URL (Neon pooled connection, §1).
 let prodDb: PostgresJsDatabase | undefined;
-function getDb(): Db {
+export function getDb(): Db {
   if (!process.env.DATABASE_URL) throw new Error("Missing DATABASE_URL (db/repos/ledger.ts)");
   prodDb ??= drizzle(postgres(process.env.DATABASE_URL, { prepare: false }));
   return prodDb;

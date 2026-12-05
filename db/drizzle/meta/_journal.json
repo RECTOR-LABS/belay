@@ -15,6 +15,13 @@
       "when": 1796499514761,
       "tag": "0001_lonely_leper_queen",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796504603906,
+      "tag": "0002_readmodel_events_index",
+      "breakpoints": true
     }
   ]
 }

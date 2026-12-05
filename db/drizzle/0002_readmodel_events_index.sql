@@ -1,0 +1,1 @@
+CREATE INDEX "events_policy_network_slot_idx" ON "events" USING btree ("policy_pda","network","slot","event_id");

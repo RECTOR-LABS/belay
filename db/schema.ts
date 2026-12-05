@@ -12,6 +12,7 @@
 import {
   bigint,
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -67,7 +68,13 @@ export const events = pgTable(
   // Layer-1 identity (signature, ix_index) enforced at the DB level, scoped
   // by network: a fork replays mainnet transactions, so the same signature
   // legitimately exists on both networks — the pair is unique per network.
-  (t) => [unique("events_network_signature_ix_unique").on(t.network, t.signature, t.ixIndex)],
+  // Read-path index for GET /api/events (Task 6): the slot-ordered keyset
+  // page is (policy_pda, network, slot, event_id) — the exact column order
+  // of ledger.page's WHERE + ORDER BY.
+  (t) => [
+    unique("events_network_signature_ix_unique").on(t.network, t.signature, t.ixIndex),
+    index("events_policy_network_slot_idx").on(t.policyPda, t.network, t.slot, t.eventId),
+  ],
 );
 
 // §4 `refusal` entity — refusals are first-class product data (FR-14).
