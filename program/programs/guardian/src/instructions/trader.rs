@@ -87,7 +87,7 @@ pub fn to_rise_pubkey(pk: &Pubkey) -> RisePubkey {
 /// Copies a phoenix-rise-ix instruction into anchor's instruction type. The
 /// account-meta pubkey field is the same solana-pubkey 4.4 type on both sides,
 /// so metas move field-by-field without any pointer surgery.
-fn to_anchor_instruction(ix: phoenix_rise::ix::types::Instruction) -> AnchorInstruction {
+pub(crate) fn to_anchor_instruction(ix: phoenix_rise::ix::types::Instruction) -> AnchorInstruction {
     AnchorInstruction {
         program_id: ix.program_id,
         accounts: ix

@@ -234,6 +234,43 @@ pub fn apply_rope(
     policy.created_slot = slot;
 }
 
+/// Direction of an `order` (§3.9), mirrored by the `Side` event field.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OrderSide {
+    Long,
+    Short,
+}
+
+/// §3.9 closed risk classes; reduce-only orders skip the baseline, daily-loss
+/// and tripwire refusal paths (SPEC-BE §5.0) but never checks 1–3, 7, 8.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OrderRiskClass {
+    RiskIncreasing,
+    ReduceOnly,
+}
+
+/// §3.9 closed order kinds; `PostOnly` bypasses the price band (SPEC-BE §5.0).
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OrderKind {
+    Market,
+    Limit,
+    PostOnly,
+}
+
+/// §3.9 `order` argument surface. `notional_usd_cents` is USD integer cents;
+/// `limit_price_q64` is the expected limit price in price-bp units (1 bp =
+/// $0.0001, so SOL at $150.00 is `1_500_000`) — `None` for unpriced market
+/// orders, whose expected price is the Hawkeye/mark reference itself.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
+pub struct OrderArgs {
+    pub market: Pubkey,
+    pub side: OrderSide,
+    pub notional_usd_cents: u64,
+    pub risk_class: OrderRiskClass,
+    pub kind: OrderKind,
+    pub limit_price_q64: Option<u64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

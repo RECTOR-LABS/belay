@@ -32,4 +32,18 @@ pub enum GuardianError {
     /// SPEC-BE §6: permissionless gate false or impossible transition; here:
     /// `rearm` while already armed and `kill` while already killed (§3.6/§3.7).
     ConditionNotMet,
+    /// SPEC-BE §6: S-4 failure — a Hawkeye/Phoenix CPI return that fails the
+    /// stub authentication (wrong program id or undecodable payload). On the
+    /// order path this is a domain refusal (successful tx), not an abort; the
+    /// variant carries the typed name only.
+    BadReturnData,
+    /// SPEC-BE §6: order-path domain outcomes (§3.9 rows 2/7/8). On the order
+    /// path these never abort — the handler converts them into a successful
+    /// refusal transaction (§7); the variants carry the typed check results.
+    MarketNotAllowed,
+    ExposureCapExceeded,
+    LeverageCapExceeded,
+    SlippageBandExceeded,
+    /// SPEC-BE §6: FR-06 tripwire breach (§3.9 row 2/5), same refusal landing.
+    VenueTripwire,
 }

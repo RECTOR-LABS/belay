@@ -1,6 +1,7 @@
 pub mod add_agent;
 pub mod create_policy_and_delegate;
 pub mod kill;
+pub mod order;
 pub mod rearm;
 pub mod revoke_agent;
 pub mod revoke_delegation;
@@ -11,6 +12,7 @@ pub mod trader;
 pub use add_agent::AddAgent;
 pub use create_policy_and_delegate::CreatePolicyAndDelegate;
 pub use kill::Kill;
+pub use order::Order;
 pub use rearm::Rearm;
 pub use revoke_agent::RevokeAgent;
 pub use revoke_delegation::RevokeDelegation;

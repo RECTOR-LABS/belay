@@ -2,6 +2,7 @@ use anchor_lang::prelude::*;
 
 declare_id!("3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu");
 
+pub mod checks;
 pub mod error;
 pub mod events;
 pub mod instructions;
@@ -13,14 +14,15 @@ pub mod state;
 use instructions::add_agent::__client_accounts_add_agent;
 use instructions::create_policy_and_delegate::__client_accounts_create_policy_and_delegate;
 use instructions::kill::__client_accounts_kill;
+use instructions::order::__client_accounts_order;
 use instructions::rearm::__client_accounts_rearm;
 use instructions::revoke_agent::__client_accounts_revoke_agent;
 use instructions::revoke_delegation::__client_accounts_revoke_delegation;
 use instructions::set_auto_close::__client_accounts_set_auto_close;
 use instructions::set_limits::__client_accounts_set_limits;
 use instructions::{
-    AddAgent, CreatePolicyAndDelegate, Kill, Rearm, RevokeAgent, RevokeDelegation, SetAutoClose,
-    SetLimits,
+    AddAgent, CreatePolicyAndDelegate, Kill, Order, Rearm, RevokeAgent, RevokeDelegation,
+    SetAutoClose, SetLimits,
 };
 use state::RopeArgs;
 
@@ -69,5 +71,14 @@ pub mod guardian {
     /// Owner-only kill — the S-2 amendment: never permissionless (§3.7).
     pub fn kill(ctx: Context<Kill>) -> Result<()> {
         instructions::kill::kill(ctx)
+    }
+
+    /// §3.9 `order`: caller auth (S-1) + rope bounds (S-3) + delegated Phoenix
+    /// order CPI. Domain refusals land as successful transactions (§7).
+    pub fn order<'info>(
+        ctx: Context<'info, Order<'info>>,
+        o: state::OrderArgs,
+    ) -> Result<events::OrderOutcome> {
+        instructions::order::order(ctx, o)
     }
 }

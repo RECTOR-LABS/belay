@@ -48,6 +48,79 @@ pub enum TripBy {
     ByCondition,
 }
 
+/// §5 event payload field set for `Refusal`; `check_index` is the §3.9 table
+/// row whose bound fired (S-8, FR-14).
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, Default)]
+pub struct RefusalDetails {
+    pub market: Option<Pubkey>,
+    pub notional_usd_cents: Option<u64>,
+    pub expected: Option<u64>,
+    pub reference: Option<u64>,
+    pub oracle_age_slots: Option<u64>,
+    pub divergence_bp: Option<u32>,
+    pub check_index: u8,
+}
+
+/// §7 refusal landing: a domain refusal is a SUCCESSFUL transaction — no CPI,
+/// no state change, `Refusal` emitted, `Ok(OrderOutcome::Refused{..})` returned.
+#[event]
+pub struct Refusal {
+    pub reason: RefusalReason,
+    pub agent_key: Pubkey,
+    pub slot: u64,
+    pub details: RefusalDetails,
+}
+
+/// §5 closed `Side`.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Long,
+    Short,
+}
+
+/// §5 closed risk classes.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RiskClass {
+    RiskIncreasing,
+    ReduceOnly,
+}
+
+/// §5 closed outcomes; `Unknown` is emitted only when the CPI result cannot be
+/// authenticated (§7 / Task 10's full S-4 auth).
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    Filled,
+    Refused,
+    Pending,
+    Unknown,
+}
+
+/// §5 order receipt — the on-chain mirror of the §8.2 fixed field set.
+#[event]
+pub struct OrderSettled {
+    pub policy_pda: Pubkey,
+    pub agent_key: Pubkey,
+    pub market: Pubkey,
+    pub side: Side,
+    pub notional_usd_cents: u64,
+    pub risk_class: RiskClass,
+    pub outcome: Outcome,
+    pub refusal_reason: Option<RefusalReason>,
+    pub slot: u64,
+    pub landed_slot: Option<u64>,
+}
+
+/// §7 program return data for `order`: `Refused` carries the typed reason and
+/// the §3.9 table row that fired.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OrderOutcome {
+    Filled,
+    Refused {
+        reason: RefusalReason,
+        check_index: u8,
+    },
+}
+
 /// §5 trip event: the owner `kill` (kind `killed`, by-owner snapshot, §3.7)
 /// and the permissionless condition-gated `trip` (kind `reduce_only`, §3.12,
 /// Task 7).
