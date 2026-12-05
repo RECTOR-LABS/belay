@@ -241,7 +241,7 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
             RefusalReason::ExposureCapExceeded,
             check_index::CAPS,
             RefusalDetails {
-                market: Some(o.market),
+                market: Some(traded_market),
                 notional_usd_cents: Some(o.notional_usd_cents),
                 ..RefusalDetails::default()
             },
@@ -351,6 +351,7 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
         OrderKind::Limit => limit_price_q64_to_ticks(
             o.limit_price_q64
                 .ok_or_else(|| error!(GuardianError::InvalidLimitArgs))?,
+            o.side,
             &ctx.accounts.market.to_account_info(),
         )?,
     };
@@ -694,9 +695,12 @@ fn mark_price_ticks(bbo: &ViewBboReturn) -> u64 {
 
 /// Converts the client's `limit_price_q64` (price-bp units) into orderbook
 /// ticks: micro per base unit = bp × 100; per base lot = ÷10^decimals;
-/// ticks = ÷tick_size. Floors toward the conservative (lower) tick.
+/// ticks = ÷tick_size. Rounding is side-aware: bids floor (never bid above
+/// the stated limit), asks ceil (never sell below it) — a single global floor
+/// would let a sell fill up to one tick below the client's limit.
 fn limit_price_q64_to_ticks(
     limit_bp: u64,
+    side: OrderSide,
     orderbook: &AccountInfo,
 ) -> std::result::Result<u64, GuardianError> {
     let data = orderbook
@@ -712,7 +716,12 @@ fn limit_price_q64_to_ticks(
     let scale = 10u128
         .checked_pow(base_lots_decimals.clamp(0, 18) as u32)
         .ok_or(GuardianError::AccountMismatch)?;
-    let ticks = (limit_bp as u128 * 100 / scale) / tick_size as u128;
+    let quote_lots = limit_bp as u128 * 100 / scale;
+    let ticks = if matches!(side, OrderSide::Short) {
+        quote_lots.div_ceil(tick_size as u128)
+    } else {
+        quote_lots / tick_size as u128
+    };
     u64::try_from(ticks).map_err(|_| GuardianError::AccountMismatch)
 }
 
