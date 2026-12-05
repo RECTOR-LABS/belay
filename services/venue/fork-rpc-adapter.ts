@@ -5,6 +5,7 @@
 // — there is no Phoenix WS/REST on the fork. The logs/WS and RPC surfaces
 // are injected so tests replay recorded transcripts; zero live fork contact
 // (§B: the live fork is owned by the timed gate run).
+import { defaultLadderSleep, retryingFeed } from "./retry.ts";
 import { z } from "zod";
 import { RefusalReason } from "../../shared/schemas/enums.ts";
 import {
@@ -54,6 +55,11 @@ export interface ForkRpcAdapterOptions {
   /** Hawkeye ViewMargin read over RPC (Rise SDK surface, injected). */
   viewMargin: (authority: string) => Promise<HawkeyeMarginRead>;
   nowMs?: () => number;
+  /** §7.0 retry-ladder plumbing (injectable in tests; real defaults otherwise). */
+  sleep?: (ms: number) => Promise<void>;
+  shouldStop?: () => boolean;
+  /** §7.0 page-operations seam — fired at 5 consecutive connection failures. */
+  pageOperations?: () => void;
 }
 
 // Hawkeye view body boundary.
@@ -73,12 +79,18 @@ export class ForkRpcAdapter implements VenueAdapter {
   private freshnessState: VenueFreshness = "live";
   private marginCache: { at: number; equityUsdCents: number; slot: number } | null = null;
   private lastSlot: number | null = null;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly shouldStop?: () => boolean;
+  private readonly pageOperations?: () => void;
 
   constructor(options: ForkRpcAdapterOptions) {
     this.guardianProgramId = options.guardianProgramId;
     this.logs = options.logs;
     this.viewMargin = options.viewMargin;
     this.now = options.nowMs ?? Date.now;
+    this.sleep = options.sleep ?? defaultLadderSleep;
+    this.shouldStop = options.shouldStop;
+    this.pageOperations = options.pageOperations;
   }
 
   freshness(): VenueFreshness {
@@ -127,7 +139,16 @@ export class ForkRpcAdapter implements VenueAdapter {
   }
 
   async *subscribe(policy: SubscriptionPolicy): AsyncGenerator<VenueUpdate> {
-    for await (const message of this.logs()) {
+    for await (const message of retryingFeed(this.logs, {
+      sleep: this.sleep,
+      shouldStop: this.shouldStop,
+      onPersistentFailure: () => {
+        // §7.0: 5 consecutive connection failures park the account stale
+        // and page operations (seam is injectable; no-op in tests).
+        this.freshnessState = "stale";
+        this.pageOperations?.();
+      },
+    })) {
       const payload = ForkLogPayload.safeParse(message.payload);
       const rawSlot = message.slot;
       const slot =
@@ -188,7 +209,9 @@ export class ForkRpcAdapter implements VenueAdapter {
         const update: VenueUpdate = {
           channel: "guardian_event",
           network: this.network,
-          freshness: "live",
+          // Age-derived, never hardcoded: a replayed Guardian log carries the
+          // same honest live|delayed|stale label as any other channel.
+          freshness,
           slot,
           at,
           payload:

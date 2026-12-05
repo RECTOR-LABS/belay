@@ -12,6 +12,7 @@ import { VenueReadStale } from "../../services/venue/types.ts";
 import { PhoenixApiAdapter, type PhoenixTraderState } from "../../services/venue/phoenix-api-adapter.ts";
 import { ForkRpcAdapter } from "../../services/venue/fork-rpc-adapter.ts";
 import { createVenueAdapter } from "../../services/venue/index.ts";
+import { retryingFeed } from "../../services/venue/retry.ts";
 import type { SubscriptionPolicy } from "../../services/venue/types.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -94,6 +95,22 @@ test("handshake_and_slots_checked", async () => {
   assert.ok(stale, "slot-less message must park freshness=stale");
   assert.equal(stale.slot, undefined);
   assert.equal(rest.calls.length, 1, "stale park must trigger a REST resync");
+
+  // §7.1 bad handshake: the resync fires INSIDE the failed-handshake branch
+  // (deltas stay gated until a good handshake arrives — never silently
+  // dropped without the REST truth fanning out).
+  const badRest = recordedRest();
+  const badHandshake = { type: "handshake", subscriptionStatus: "rejected", observedAt: BASE_MS };
+  const badAdapter = new PhoenixApiAdapter({
+    feed: replayFeed([badHandshake, FIXTURES.mainnet.messages[0]]),
+    rest: badRest.fetch,
+    nowMs: () => BASE_MS + 1_000,
+  });
+  const badUpdates = await collect(badAdapter.subscribe(POLICY), 2);
+  assert.equal(badUpdates[0].channel, "handshake");
+  assert.equal(badUpdates[0].freshness, "stale");
+  assert.equal(badUpdates[1].channel, "resync", "bad handshake must fan out the REST truth");
+  assert.equal(badRest.calls.length, 1, "failed handshake must trigger the resync");
 });
 
 test("sequence_gap_triggers_resync", async () => {
@@ -213,13 +230,16 @@ test("fork_adapter_decodes_guardian_refusal_events", async () => {
     guardianProgramId: FIXTURES.fork.guardianProgramId,
     logs: replayFeed(FIXTURES.fork.logMessages),
     viewMargin: async () => FIXTURES.fork.hawkeyeMargin,
-    nowMs: () => BASE_MS + 20_000,
+    nowMs: () => BASE_MS + 45_000, // logs observed at +10s..+12s → aged past live
   });
   const updates = await collect(adapter.subscribe(POLICY), 3);
   const refusalUpdate = updates[0];
   const refusal = asPayload(refusalUpdate);
   assert.equal(refusalUpdate.channel, "guardian_event");
   assert.equal(refusalUpdate.slot, 310000100);
+  // F3: the age-derived label lands on guardian_event updates too — no
+  // hardcoded "live" on replayed logs
+  assert.equal(refusalUpdate.freshness, "stale");
   assert.equal(refusal.event, "Refusal");
   assert.equal(refusal.reason, "StaleBaseline");
   assert.equal(refusal.policyPda, POLICY.policyPda);
@@ -281,6 +301,73 @@ test("fork_adapter_margin_via_hawkeye_read", async () => {
   assert.equal(view.network, "mainnet-fork");
   assert.equal(view.source, "hawkeye_view_margin");
   assert.equal(view.freshness, "live");
+});
+
+test("retry_ladder_reconnects_and_backs_off", async () => {
+  // §7.0: a feed that ends or throws is a connection loss — immediate
+  // reconnect first, then exponential backoff (1 s, 2 s, …, capped 30 s),
+  // all on the injected clock (no real timers).
+  const sleeps: number[] = [];
+  let made = 0;
+  const factory = () => {
+    made += 1;
+    if (made <= 2) {
+      return (async function* () {
+        yield* [];
+        throw new Error("socket drop");
+      })();
+    }
+    return (async function* () {
+      yield { type: "traderState", slot: 1, sequenceNumber: 1, observedAt: BASE_MS };
+    })();
+  };
+  const items = await collect(
+    retryingFeed(factory, { sleep: async (ms) => { sleeps.push(ms); } }),
+    1,
+  );
+  assert.equal(items.length, 1, "the good transcript flows after reconnects");
+  assert.equal(made, 3, "two failed feeds then the good one");
+  assert.deepEqual(sleeps, [1_000], "failure 1 reconnects immediately, failure 2 backs off 1 s");
+
+  // clean END (no throw) is also a loss: reconnect with no backoff on the
+  // first failure
+  let ends = 0;
+  const endingFactory = () => {
+    ends += 1;
+    return (async function* () {
+      if (ends === 1) return; // clean end
+      yield "ok";
+    })();
+  };
+  const seen = await collect(retryingFeed(endingFactory, { sleep: async () => {} }), 1);
+  assert.deepEqual(seen, ["ok"]);
+  assert.equal(ends, 2, "clean feed end must reconnect");
+});
+
+test("persistent_feed_failures_page_and_park_stale", async () => {
+  // §7.0: 5 consecutive failures → freshness = stale + page-operations seam
+  const pages: number[] = [];
+  let made = 0;
+  const factory = () => {
+    made += 1;
+    return (async function* () {
+      if (made > 1) throw new Error("down"); // first pass: clean end, then throws
+    })();
+  };
+  let adapter!: PhoenixApiAdapter;
+  adapter = new PhoenixApiAdapter({
+    feed: factory,
+    rest: async () => { throw new Error("unreachable"); },
+    nowMs: () => BASE_MS,
+    sleep: async () => {},
+    shouldStop: () => adapter.freshness() === "stale",
+    pageOperations: () => pages.push(made),
+  });
+  const seen: unknown[] = [];
+  for await (const update of adapter.subscribe(POLICY)) seen.push(update);
+  assert.equal(adapter.freshness(), "stale", "persistent failures must park freshness=stale");
+  assert.equal(pages.length, 1, "page-operations seam fires at the 5-consecutive-failure threshold");
+  assert.equal(made, 5, "ladder stops at the stale threshold");
 });
 
 test("mode_selected_by_network", async () => {

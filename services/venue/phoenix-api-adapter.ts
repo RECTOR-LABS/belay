@@ -6,6 +6,7 @@
 // — this module itself makes no live calls in tests and asserts nothing
 // venue-side beyond the recorded wire shape.
 import { z } from "zod";
+import { defaultLadderSleep, retryingFeed } from "./retry.ts";
 import {
   classifyAge,
   REST_TTL_MS,
@@ -36,6 +37,11 @@ export interface PhoenixApiAdapterOptions {
   rest: (path: string, nowMs: number) => Promise<PhoenixTraderState>;
   nowMs?: () => number;
   network?: AdapterNetwork;
+  /** §7.0 retry-ladder plumbing (injectable in tests; real defaults otherwise). */
+  sleep?: (ms: number) => Promise<void>;
+  shouldStop?: () => boolean;
+  /** §7.0 page-operations seam — fired at 5 consecutive connection failures. */
+  pageOperations?: () => void;
 }
 
 export class PhoenixApiAdapter implements VenueAdapter {
@@ -48,12 +54,18 @@ export class PhoenixApiAdapter implements VenueAdapter {
   private freshnessState: VenueFreshness = "live";
   private lastSequence = new Map<string, number>();
   private resyncCache: { at: number; state: PhoenixTraderState } | null = null;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly shouldStop?: () => boolean;
+  private readonly pageOperations?: () => void;
 
   constructor(options: PhoenixApiAdapterOptions) {
     this.feed = options.feed;
     this.rest = options.rest;
     this.now = options.nowMs ?? Date.now;
     this.network = options.network ?? "mainnet";
+    this.sleep = options.sleep ?? defaultLadderSleep;
+    this.shouldStop = options.shouldStop;
+    this.pageOperations = options.pageOperations;
   }
 
   freshness(): VenueFreshness {
@@ -99,7 +111,16 @@ export class PhoenixApiAdapter implements VenueAdapter {
     let handshakeChecked = false;
     let pendingResync = false;
 
-    for await (const message of this.feed()) {
+    for await (const message of retryingFeed(this.feed, {
+      sleep: this.sleep,
+      shouldStop: this.shouldStop,
+      onPersistentFailure: () => {
+        // §7.0: 5 consecutive connection failures park the account stale
+        // and page operations (seam is injectable; no-op in tests).
+        this.freshnessState = "stale";
+        this.pageOperations?.();
+      },
+    })) {
       const observedAt = Number(message.observedAt ?? 0);
       const type = String(message.type ?? "");
       const at = new Date(observedAt).toISOString();
@@ -115,7 +136,23 @@ export class PhoenixApiAdapter implements VenueAdapter {
             at,
             payload: message,
           };
-          pendingResync = true;
+          // The §7.1 resync fires HERE, in the branch — pendingResync after
+          // a `continue` can never fire (later messages are gated on an
+          // oriented handshake), which was the silent-drop bug.
+          const resynced = await this.resync(policy);
+          yield {
+            channel: "resync",
+            network: this.network,
+            freshness: resynced.freshness,
+            ...(resynced.slot !== undefined ? { slot: resynced.slot } : {}),
+            ...(resynced.sequenceNumber !== undefined
+              ? { sequenceNumber: resynced.sequenceNumber }
+              : {}),
+            at: resynced.at,
+            payload: resynced.payload,
+          } satisfies VenueUpdate;
+          // Orientation never succeeded: deltas stay gated until a good
+          // handshake arrives (the retry ladder reconnects to get one).
           continue;
         }
         handshakeChecked = true;
