@@ -1,0 +1,132 @@
+{
+  "recorded": "2026-12-05",
+  "note": "Recorded-shape replay fixtures for services/venue tests. No secrets, no live endpoints; observedAt is epoch ms relative to the recording session.",
+  "mainnet": {
+    "handshake": { "type": "handshake", "subscriptionStatus": "subscribed", "observedAt": 1765000000000 },
+    "messages": [
+      {
+        "type": "traderState",
+        "slot": 310000010,
+        "sequenceNumber": 1,
+        "observedAt": 1765000001000,
+        "payload": {
+          "authority": "Wa11et1111111111111111111111111111111111111",
+          "pdaIndex": 0,
+          "markets": { "SOL-PERP": { "position": 1000000, "quoteEntry": -15000, "maker": null, "taker": null } },
+          "margin": 450000
+        }
+      },
+      {
+        "type": "marketStatsV2",
+        "slot": 310000011,
+        "observedAt": 1765000001200,
+        "payload": { "market": "SOL-PERP", "oraclePrice": 15000, "oraclePriceSlot": 310000010, "markPrice": 15002 }
+      },
+      {
+        "type": "traderState",
+        "slot": 310000012,
+        "sequenceNumber": 2,
+        "observedAt": 1765000003000,
+        "payload": {
+          "authority": "Wa11et1111111111111111111111111111111111111",
+          "pdaIndex": 0,
+          "markets": { "SOL-PERP": { "position": 1000000, "quoteEntry": -15001, "maker": null, "taker": null } },
+          "margin": 449800
+        }
+      },
+      {
+        "type": "traderState",
+        "slot": 310000013,
+        "sequenceNumber": 5,
+        "observedAt": 1765000004000,
+        "payload": {
+          "authority": "Wa11et1111111111111111111111111111111111111",
+          "pdaIndex": 0,
+          "markets": { "SOL-PERP": { "position": 1000000, "quoteEntry": -15002, "maker": null, "taker": null } },
+          "margin": 449600
+        }
+      },
+      {
+        "type": "traderState",
+        "observedAt": 1765000005000,
+        "payload": {
+          "authority": "Wa11et1111111111111111111111111111111111111",
+          "pdaIndex": 0,
+          "markets": { "SOL-PERP": { "position": 1000000, "quoteEntry": -15003, "maker": null, "taker": null } },
+          "margin": 449400
+        }
+      },
+      {
+        "type": "traderState",
+        "slot": 310000020,
+        "sequenceNumber": 9,
+        "observedAt": 1764999900000,
+        "payload": {
+          "authority": "Wa11et1111111111111111111111111111111111111",
+          "pdaIndex": 0,
+          "markets": { "SOL-PERP": { "position": 1000000, "quoteEntry": -15004, "maker": null, "taker": null } },
+          "margin": 449200
+        }
+      }
+    ],
+    "restResync": {
+      "GET /v1/trader/state/Wa11et1111111111111111111111111111111111111": {
+        "slot": 310000014,
+        "sequenceNumber": 6,
+        "payload": {
+          "authority": "Wa11et1111111111111111111111111111111111111",
+          "pdaIndex": 0,
+          "markets": { "SOL-PERP": { "position": 1000000, "quoteEntry": -15002, "maker": null, "taker": null } },
+          "margin": 449600
+        }
+      }
+    }
+  },
+  "fork": {
+    "guardianProgramId": "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu",
+    "logMessages": [
+      {
+        "type": "logs",
+        "slot": 310000100,
+        "observedAt": 1765000010000,
+        "payload": {
+          "signature": "F0rkRefusa1Sig1111111111111111111111111111111111111",
+          "programId": "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu",
+          "logs": [
+            "Program 3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu invoke [1]",
+            "Program log: Guardian Refusal reason=StaleBaseline policy=Po1icy111111111111111111111111111111111111 agent=Ag3nt11111111111111111111111111111111",
+            "Program 3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu success"
+          ]
+        }
+      },
+      {
+        "type": "logs",
+        "slot": 310000101,
+        "observedAt": 1765000011000,
+        "payload": {
+          "signature": "F0rkTrippedSig111111111111111111111111111111111111",
+          "programId": "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu",
+          "logs": [
+            "Program 3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu invoke [1]",
+            "Program log: Guardian Tripped trip_state=reduce_only policy=Po1icy111111111111111111111111111111111111",
+            "Program 3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu success"
+          ]
+        }
+      },
+      {
+        "type": "logs",
+        "slot": 310000102,
+        "observedAt": 1765000012000,
+        "payload": {
+          "signature": "F0rkOtherSig11111111111111111111111111111111111111",
+          "programId": "Phoe11111111111111111111111111111111111111111",
+          "logs": ["Program Phoe11111111111111111111111111111111111111111 invoke [1]", "Program log: Fill market=SOL-PERP", "Program Phoe11111111111111111111111111111111111111111 success"]
+        }
+      }
+    ],
+    "hawkeyeMargin": {
+      "equityUsdCents": 449600,
+      "slot": 310000103
+    }
+  }
+}

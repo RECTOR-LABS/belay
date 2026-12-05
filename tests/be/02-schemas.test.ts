@@ -125,7 +125,10 @@ test("GET /api/events body parses with typed events and nextCursor", () => {
     ],
     nextCursor: "1710000000000-0",
   });
-  assert.equal(parsed.events[0].payload.reason, "StaleBaseline");
+  const [firstEvent] = parsed.events;
+  assert.ok(firstEvent && "payload" in firstEvent && firstEvent.payload !== null);
+  const payload = firstEvent.payload;
+  assert.ok(typeof payload === "object" && "reason" in payload && payload.reason === "StaleBaseline");
   assert.throws(() => EventsEnvelope.parse({ events: [], nextCursor: 5 }));
 });
 
@@ -145,7 +148,7 @@ test("POST /api/orders/build body parses as tx or typed refusal", () => {
     preflightChecks: [{ check: "slippage_band", passed: true, detail: "80bp ≤ 100bp" }],
     signers: ["Ag3nt"],
   });
-  assert.equal(tx.transactionBase64, "AAAA");
+  assert.ok("transactionBase64" in tx && tx.transactionBase64 === "AAAA");
   Schemas.ordersBuild.parse({ outcome: "refused", refusalReason: "SlippageBandExceeded", details: null });
   assert.throws(() =>
     Schemas.ordersBuild.parse({ outcome: "refused", refusalReason: "Meh", details: null }),
@@ -184,7 +187,8 @@ test("POST /api/delegate/build and /api/account/build bodies parse", () => {
       preflightChecks: [],
       signers: ["Own3r"],
     });
-    assert.deepEqual(parsed.signers, ["Own3r"]);
+    assert.ok("signers" in parsed && Array.isArray(parsed.signers));
+    if ("signers" in parsed) assert.deepEqual(parsed.signers, ["Own3r"]);
   }
 });
 
@@ -234,6 +238,7 @@ test("GET /api/venue-finding allows null until the G-7 measurement exists", () =
     finding: "fork venue viable",
     network: "mainnet-fork",
   });
+  assert.ok(finding !== null);
   assert.equal(finding.venue, "phoenix");
 });
 
