@@ -24,9 +24,10 @@ use instructions::set_auto_close::__client_accounts_set_auto_close;
 use instructions::set_limits::__client_accounts_set_limits;
 use instructions::snapshot_equity::__client_accounts_snapshot_equity;
 use instructions::trip::__client_accounts_trip;
+use instructions::trip_close::__client_accounts_trip_close;
 use instructions::{
     AddAgent, CancelAll, CreatePolicyAndDelegate, Kill, Order, Rearm, ReduceOnlyClose, RevokeAgent,
-    RevokeDelegation, SetAutoClose, SetLimits, SnapshotEquity, Trip,
+    RevokeDelegation, SetAutoClose, SetLimits, SnapshotEquity, Trip, TripClose,
 };
 use state::RopeArgs;
 
@@ -103,6 +104,19 @@ pub mod guardian {
         max_slippage_bp_override: Option<u16>,
     ) -> Result<events::OrderOutcome> {
         instructions::reduce_only_close::reduce_only_close(ctx, market, max_slippage_bp_override)
+    }
+
+    /// §3.13 `trip_close`: permissionless, condition-gated auto-close
+    /// (FR-09, S-2, ADR-6) — ANY signer closes while `auto_close_enabled` AND
+    /// `D ≥ daily_loss_limit_usd_cents` hold on-chain in THIS transaction
+    /// (else `ConditionNotMet`, a misuse abort); reduce-only, band-bounded,
+    /// ONE attempt per transaction, landing through Flight's builder proxy
+    /// (G-2 evidence class, G-3 fee accrual).
+    pub fn trip_close<'info>(
+        ctx: Context<'info, TripClose<'info>>,
+        market: Pubkey,
+    ) -> Result<events::OrderOutcome> {
+        instructions::trip_close::trip_close(ctx, market)
     }
 
     /// §3.11 `cancel_all`: permissionless cancel of all resting and

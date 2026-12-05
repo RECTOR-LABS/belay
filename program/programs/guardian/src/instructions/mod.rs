@@ -12,6 +12,7 @@ pub mod set_limits;
 pub mod snapshot_equity;
 pub mod trader;
 pub mod trip;
+pub mod trip_close;
 
 pub use add_agent::AddAgent;
 pub use cancel_all::CancelAll;
@@ -26,3 +27,4 @@ pub use set_auto_close::SetAutoClose;
 pub use set_limits::SetLimits;
 pub use snapshot_equity::SnapshotEquity;
 pub use trip::Trip;
+pub use trip_close::TripClose;

@@ -24,14 +24,13 @@ use crate::instructions::trader::{
     to_rise_pubkey,
 };
 use anchor_lang::prelude::*;
-use anchor_lang::solana_program::instruction::Instruction as AnchorInstruction;
 
 use phoenix_rise::ix::constants::PHOENIX_PROGRAM_ID;
 use phoenix_rise::ix::hawkeye::{ViewAssetReturn, HAWKEYE_PROGRAM_ID};
 use phoenix_rise::ix::market_order::{
     create_place_market_order_delegated_ix, MarketOrderDelegatedParams, MarketOrderParams,
 };
-use phoenix_rise::ix::types::{OrderFlags, Side as RiseSide};
+use phoenix_rise::ix::types::{Instruction as RiseInstruction, OrderFlags, Side as RiseSide};
 
 #[derive(Accounts)]
 pub struct ReduceOnlyClose<'info> {
@@ -223,7 +222,7 @@ pub fn reduce_only_close<'a>(
 
     // CPI the reduce-only market close through the pinned typed context (the
     // order.rs bridge); the authority PDA signs with its stored bump.
-    let close_ix = place_reduce_only_market_order_ix(
+    let close_ix = to_anchor_instruction(reduce_only_market_order_ix(
         &authority,
         &ctx.accounts.trader_account.key(),
         &ctx.accounts.perp_asset_map.key(),
@@ -235,7 +234,7 @@ pub fn reduce_only_close<'a>(
         close_lots,
         bound_ticks,
         slot,
-    )?;
+    )?);
     let cpi_accounts: &[AccountInfo] = &[
         ctx.accounts.phoenix_program.to_account_info(),
         ctx.accounts.log_authority.to_account_info(),
@@ -291,9 +290,11 @@ pub fn reduce_only_close<'a>(
 /// Builds the Phoenix `PlaceMarketOrderDelegated` close packet (phoenix-rise-ix
 /// typed builder, the order.rs bridge). Always `OrderFlags::ReduceOnly` — the
 /// close is reduce-only by construction — with the venue clamp as the second
-/// guard behind the band bound.
+/// guard behind the band bound. Returns the rise-typed instruction: §3.10's
+/// own CPI converts it at the call site, and §3.13's `trip_close` wraps it in
+/// Flight's `proxy_instruction` verbatim (G-3) before conversion.
 #[allow(clippy::too_many_arguments)]
-fn place_reduce_only_market_order_ix(
+pub(crate) fn reduce_only_market_order_ix(
     authority: &Pubkey,
     trader_account: &Pubkey,
     perp_asset_map: &Pubkey,
@@ -305,7 +306,7 @@ fn place_reduce_only_market_order_ix(
     num_base_lots: u64,
     bound_ticks: u64,
     slot: u64,
-) -> Result<AnchorInstruction> {
+) -> Result<RiseInstruction> {
     let market_order = MarketOrderParams::builder()
         .trader(to_rise_pubkey(authority))
         .trader_account(to_rise_pubkey(trader_account))
@@ -335,6 +336,5 @@ fn place_reduce_only_market_order_ix(
         .build()
         .map_err(|_| error!(GuardianError::AccountMismatch))?;
     create_place_market_order_delegated_ix(params)
-        .map(to_anchor_instruction)
         .map_err(|_| error!(GuardianError::AccountMismatch))
 }
