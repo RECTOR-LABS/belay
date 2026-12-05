@@ -26,8 +26,8 @@ slot are published in the UI status line once deployed.
 
 | Component | Version |
 | --- | --- |
-| anchor-cli | 1.0.2 (via avm) |
-| anchor-lang (crate) | 1.0.2 |
+| anchor-cli | 1.0.2 (via avm; pinned via `anchor_version = "1.0.2"` in program/Anchor.toml — the pin of record for the CLI since no official npm anchor-cli distribution exists, so root package.json carries no anchor entry; anchor-line TS deps, when they land in Task 2+, will be pinned exact there) |
+| anchor-lang (crate) | 1.2.2 (`anchor-lang = "1.0.2"` in Cargo.toml is a caret requirement; Cargo.lock resolved 1.2.2 — the lockfile is the pin) |
 | solana-cli / cargo-build-sbf | 3.1.10 (platform-tools v1.52, sbf rustc 1.89.0) |
 | rustc (host) | 1.94.1 |
 | node | 26.14.0 (native TS type stripping, no ts-node/tsx) |
@@ -37,7 +37,7 @@ slot are published in the UI status line once deployed.
 
 | Crate | Version | Notes |
 | --- | --- | --- |
-| anchor-lang | 1.0.2 | |
+| anchor-lang | 1.2.2 (locked; requirement in Cargo.toml is caret `"1.0.2"`) | |
 | phoenix-rise | 0.17.0 | `default-features = false, features = ["cpi"]` — default features (`api`, `sdk`, `ws`) pull RPC/decoder crates that require rustc ≥ 1.97, unsupported by the sbf toolchain (1.89.0); `cpi` alone is the on-chain line. The brief's `features = ["cpi"]` is honored; `default-features = false` is the mechanical addition that makes it build. |
 
 ## Test stack
