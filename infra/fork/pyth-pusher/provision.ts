@@ -17,7 +17,7 @@
 //
 // The lab answer (rulings §C Task 12, parent-authorized): the fork re-creates
 // its OWN oracle surface from operator-held keys; two accounts are patched
-// in place (global configuration, perp asset map) among the TWELVE genesis
+// in place (global configuration, perp asset map) among the ELEVEN genesis
 // account overrides written OUTSIDE the repo —
 // the keypair in the per-repo secret store (~/Documents/secret/belay/), the
 // genesis account JSONs (permission, global configuration, perp asset map,
@@ -250,6 +250,11 @@ const [guardianProgramdataAddress] = PublicKey.findProgramAddressSync(
 // matching program/DEPLOY.md's authority doctrine, not the oracle key.
 const guardianKeypairPath =
   process.env.HOME + "/Documents/secret/belay/belay-guardian-keypair.json";
+if (!existsSync(guardianKeypairPath)) {
+  throw new Error(
+    `pinned guardian keypair missing: ${guardianKeypairPath} — restore the pinned keypair (program/DEPLOY.md step 1)`,
+  );
+}
 const guardianAuthority = new PublicKey(
   Keypair.fromSecretKey(
     new Uint8Array(JSON.parse(readFileSync(guardianKeypairPath, "utf8"))),

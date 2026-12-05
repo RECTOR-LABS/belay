@@ -1,0 +1,5 @@
+{
+  "check": "v3-artifact-verify",
+  "pass": true,
+  "measured": "SBPFv3 guardian build loads AND executes on LiteSVM 1.6.3 (invoked; Anchor dispatch ran: InstructionFallbackNotFound); the 64-test suite re-ran 64/64 on this same v3 build (2026-12-06) — suite == fork artifact, divergence labeling NOT mandatory"
+}
