@@ -61,8 +61,12 @@ export function createVenueFindingApi(deps: VenueFindingDeps) {
 
     /** POST ingest — server-only gate evidence (§13 shared-secret guard). */
     async ingest(body: unknown, token: string | null): Promise<Response> {
-      if (deps.ingestToken === undefined) {
-        // Fail closed: without the configured secret the endpoint accepts nothing.
+      // Falsy check (I1): an EMPTY configured token is unconfigured — the env
+      // invites `VENUE_FINDING_INGEST_TOKEN=`, and "" would otherwise match an
+      // empty header and fail the guard OPEN. Same convention as
+      // pipeline.ts's `if (!url || !token)`. Fail closed: without a configured
+      // secret the endpoint accepts nothing.
+      if (!deps.ingestToken) {
         return Response.json(
           { error: "ingest_unconfigured", detail: "VENUE_FINDING_INGEST_TOKEN is not set" },
           { status: 503 },

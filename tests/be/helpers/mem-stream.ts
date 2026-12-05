@@ -43,6 +43,10 @@ export function memStream(): MemStream {
     entries(stream) {
       return streams.get(stream) ?? [];
     },
+    async lastId(stream) {
+      const list = streams.get(stream) ?? [];
+      return list.length > 0 ? list[list.length - 1].id : "0-0";
+    },
   };
   return client;
 }

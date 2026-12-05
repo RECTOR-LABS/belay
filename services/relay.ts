@@ -109,6 +109,13 @@ export function createRelay(deps: RelayDeps) {
       };
       opts.signal?.addEventListener("abort", close);
 
+      // F1: `$` is resolved ONCE to a concrete stream id. Re-resolving it per
+      // poll would re-anchor past entries written in the idle windows between
+      // empty BLOCK timeouts — silent drops the FE detector cannot see on
+      // non-contiguous Redis ids. Entries already stored at open are the
+      // snapshot refetch's truth (SPEC-FE row 11), not replayed.
+      let next = cursor === "$" ? await deps.stream.lastId(`events:${policy}`) : cursor;
+
       const body = new ReadableStream<Uint8Array>({
         async start(c) {
           controller = c;
@@ -117,7 +124,6 @@ export function createRelay(deps: RelayDeps) {
             if (open) controller?.enqueue(encoder.encode(chunk));
           };
           const seen = new Set<string>();
-          let next = cursor;
           try {
             // §8 row 11: `retry:` reconnect hint; the open comment carries
             // the response-level as-of (frames carry their own slot).
@@ -129,7 +135,10 @@ export function createRelay(deps: RelayDeps) {
               })}\n\n`,
             );
             const deadline = Date.now() + deps.softCloseMs;
-            while (!opts.signal?.aborted && Date.now() < deadline) {
+            // F2: `open` joins the exit conditions so a cancel-path teardown
+            // (client gone without an AbortSignal) stops the poll loop too —
+            // it must not keep holding the Redis connection until the deadline.
+            while (open && !opts.signal?.aborted && Date.now() < deadline) {
               const entries = await deps.stream.xread(
                 [{ key: `events:${policy}`, id: next }],
                 { blockMs: deps.blockMs },
@@ -142,7 +151,7 @@ export function createRelay(deps: RelayDeps) {
                 next = entry.id; // advance past skipped entries too — never re-read
                 const frame = await frameFor(deps, entry.id, entry.fields, seen);
                 if (frame) emit(`id: ${frame.id}\ndata: ${frame.data}\n\n`);
-                if (opts.signal?.aborted) break;
+                if (!open || opts.signal?.aborted) break;
               }
             }
           } finally {

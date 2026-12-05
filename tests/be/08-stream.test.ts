@@ -15,7 +15,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 
 import { createCursors, createLedger, type LedgerRepo } from "../../db/repos/ledger.ts";
-import { createIngest, upstashStreamClient, type IngestResult, type StreamEntry } from "../../services/ingest/pipeline.ts";
+import { createIngest, upstashStreamClient, type IngestResult, type StreamClient, type StreamEntry } from "../../services/ingest/pipeline.ts";
 import { createRelay } from "../../services/relay.ts";
 import { createVenueFindingApi } from "../../services/venue-finding.ts";
 import { createReadModel } from "../../services/readmodel.ts";
@@ -23,7 +23,7 @@ import { decodeGuardianEventLine, guardianEventPayload } from "../../services/ve
 import type { VenueUpdate } from "../../services/venue/types.ts";
 import { EventsEnvelope, LedgerEvent } from "../../shared/schemas/events.ts";
 import { Schemas } from "../../shared/schemas/api.ts";
-import { memStream, type MemStream } from "./helpers/mem-stream.ts";
+import { memStream } from "./helpers/mem-stream.ts";
 
 const FORK = "mainnet-fork";
 const POLICY = "Po1icyRe1ay11111111111111111111111111111111";
@@ -92,7 +92,7 @@ async function ingestN(
   return { streamIds, eventIds, slots };
 }
 
-function relayDeps(stream: MemStream, ledger: LedgerRepo) {
+function relayDeps(stream: StreamClient, ledger: LedgerRepo) {
   return {
     stream,
     ledger,
@@ -239,6 +239,11 @@ test("venue_finding_null_until_measured", async () => {
   // §13 protection: unconfigured secret fails closed; the POST is server-only.
   const unconfigured = await createVenueFindingApi({ db, now: () => NOW }).ingest(measurement, TOKEN);
   assert.equal(unconfigured.status, 503);
+  // An EMPTY configured token is unconfigured (I1): `VENUE_FINDING_INGEST_TOKEN=`
+  // in the environment yields "" — the guard must fail closed, never match an
+  // empty header open.
+  const emptyToken = await createVenueFindingApi({ db, now: () => NOW, ingestToken: "" }).ingest(measurement, "");
+  assert.equal(emptyToken.status, 503);
   assert.equal((await api.ingest(measurement, null)).status, 401);
   assert.equal((await api.ingest(measurement, "wrong")).status, 401);
   // Malformed measurement with a valid token is class (i) — 400.
@@ -276,6 +281,101 @@ test("venue_finding_null_until_measured", async () => {
   assert.ok(latest !== null);
   assert.equal(latest.oracleAgeSlots, 40);
   assert.equal(latest.venueAcceptedRiskIncrease, "unknown");
+});
+
+/** Deadline race: guards against a pre-fix HANG (the F1 bug delivers no frame, ever).
+ * A real timer is the only honest guard here — the failure mode under test is the
+ * ABSENCE of an event, so there is no deterministic signal to await (and without a
+ * deadline a RED run would stall the suite instead of failing it). */
+async function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const timer = setTimeout(() => reject(new Error(`${what}: timed out after ${ms}ms`)), ms);
+  try {
+    return await Promise.race([p, promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test("events_during_idle_window_are_not_dropped", async () => {
+  const { db, stream, ingest } = await setup();
+  await ingestN(ingest, 1); // E1: stream id "1-0" — the seam-resolved live anchor
+  const ledger = createLedger(db);
+
+  // Simulate the idle window: after the FIRST (empty) poll returns, the world
+  // moves — an event lands before the second poll. With a one-time `$`
+  // resolution the live connection delivers it; re-resolving `$` per poll
+  // re-anchors past it and drops it forever (F1).
+  let polls = 0;
+  let idleEventId: string | null = null;
+  const gapSeam: StreamClient = {
+    xadd: (s, f, o) => stream.xadd(s, f, o),
+    xread: async (reqs, opts) => {
+      polls++;
+      const out = await stream.xread(reqs, opts);
+      if (polls === 1) {
+        const written = await ingestN(ingest, 1, "idleWindow");
+        idleEventId = written.eventIds[0];
+      }
+      return out;
+    },
+    lastId: (s) => stream.lastId(s),
+  };
+  const relay = createRelay(relayDeps(gapSeam, ledger));
+
+  const ac = new AbortController();
+  const res = await relay.stream(POLICY, null, { signal: ac.signal }); // first connect: no Last-Event-ID
+  const frames = await withTimeout(readFrames(res, 1, ac), 2000, "idle-window delivery");
+  assert.equal(frames.length, 1);
+  assert.equal(
+    LedgerEvent.parse(frames[0].data).eventId,
+    idleEventId,
+    "the event written during the idle window must land on the live connection",
+  );
+});
+
+test("cancel_stops_the_relay_loop", async () => {
+  const { db, stream } = await setup();
+  const ledger = createLedger(db);
+  let polls = 0;
+  // Poll 2 parks at this gate until the test releases it, so cancel lands while
+  // the loop is provably mid-cycle; sequencing is event-driven, not wall-clock.
+  const parked = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const countingSeam: StreamClient = {
+    xadd: (s, f, o) => stream.xadd(s, f, o),
+    xread: async (reqs, opts) => {
+      polls++;
+      if (polls === 2) {
+        parked.resolve();
+        await gate.promise;
+      }
+      return stream.xread(reqs, opts);
+    },
+    lastId: (s) => stream.lastId(s),
+  };
+  const relay = createRelay({ ...relayDeps(countingSeam, ledger), pollMs: 5 });
+
+  // No AbortSignal: the ONLY teardown path is the stream cancel (F2).
+  const res = await relay.stream(POLICY, null, {});
+  const reader = res.body!.getReader();
+  await reader.read(); // preamble delivered — the loop is polling
+  await parked.promise; // poll 2 is in-flight and parked: the loop is provably alive
+  const before = polls;
+  await reader.cancel();
+  gate.resolve(); // let the parked poll finish; a loop that misses `open` re-polls forever
+
+  // Negative proof needs ONE real settle: the loop-under-test paces itself with
+  // pollMs real timers, and fake timers cannot intercept the relay module's own
+  // setTimeout — if the loop survived cancel it re-polls every ~pollMs and `polls`
+  // grows past `before`; if fixed it freezes (rare real-timer use, per the rule's
+  // integration exception).
+  const settle = Promise.withResolvers<void>();
+  const t = setTimeout(settle.resolve, 60);
+  await settle.promise;
+  clearTimeout(t);
+
+  assert.equal(polls, before, "xread call count stops advancing after cancel — the loop exited");
 });
 
 test("upstash_xread_targets_flat_command_body", async () => {

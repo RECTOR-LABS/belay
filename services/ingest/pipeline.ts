@@ -51,6 +51,14 @@ export interface StreamClient {
     streams: { key: string; id: string }[],
     opts?: { blockMs?: number },
   ): Promise<StreamEntry[]>;
+  /**
+   * The newest stream id ("0-0" when the stream is empty) — the one-time
+   * resolution of "$" (live-from-now) for a relay opening without a
+   * Last-Event-ID. Resolving once and reading strictly-after that id keeps
+   * the live loop gap-free; re-resolving "$" per poll would re-anchor past
+   * entries written between polls (§3 stage 6 resume semantics).
+   */
+  lastId(stream: string): Promise<string>;
 }
 
 /**
@@ -106,6 +114,21 @@ export function upstashStreamClient(url = process.env.UPSTASH_REDIS_REST_URL, to
         }
       }
       return out;
+    },
+    async lastId(stream) {
+      // Last entry by id, descending: XREVRANGE key + - COUNT 1.
+      const cmd = ["XREVRANGE", stream, "+", "-", "COUNT", "1"];
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(cmd),
+      });
+      if (!res.ok) throw new Error(`Upstash XREVRANGE failed: ${res.status}`);
+      const body = (await res.json()) as { result?: unknown; error?: string };
+      if (body.error) throw new Error(`Upstash XREVRANGE error: ${body.error}`);
+      // result: [[id, [field, value, …]], …] — one entry, or empty/null stream.
+      const result = body.result as [string, string[]][] | null;
+      return result && result.length > 0 ? result[0][0] : "0-0";
     },
   };
 }
