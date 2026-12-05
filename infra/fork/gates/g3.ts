@@ -5,8 +5,10 @@
 // collateral) shows a collateral delta > 0.
 //
 // BASELINE-GATED — timed session only; assertStagedPolicy enforces the §B.1
-// staging (trip-close.ts header). Builder registration is permissionless, so
-// the gate registers the builder trader itself if the seat is missing.
+// staging (trip-close.ts header). If the builder trader seat is missing the
+// gate fails closed: register_trader requires the BUILDER_AUTHORITY
+// signature, which the gate does not hold — clone the production builder
+// trader account instead (see §B.1 staging contract).
 // Env: GATE_OWNER=<owner pubkey>.
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
@@ -14,7 +16,7 @@ import { TransactionInstruction } from "@solana/web3.js";
 import {
   ATB,
   BUILDER_AUTHORITY,
-
+  conn,
   freshWallet,
   GTI,
   HAWKEYE,

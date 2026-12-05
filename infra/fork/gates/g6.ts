@@ -32,6 +32,7 @@ import {
   SOL_PERP_MARKET,
   SPLINE,
   traderAccountPda,
+  assertOracleBinding,
 } from "./common.ts";
 import { assertStagedPolicy } from "./trip-close.ts";
 
@@ -86,6 +87,9 @@ await runGate("G-6", async () => {
 
   const ownerEnv = process.env.GATE_OWNER || "";
   assert(ownerEnv, "GATE_OWNER unset — the timed session must stage the pre-armed policy and pass the owner wallet");
+  // §C oracle-binding duty: the order path passes the perp asset map as the
+  // oracle_price_account; assert the configured feed and record it.
+  const binding = await assertOracleBinding();
   const owner = pk(ownerEnv);
   await assertStagedPolicy(owner);
 
@@ -104,6 +108,6 @@ await runGate("G-6", async () => {
   return {
     signature: landed.sig,
     slot: landed.slot,
-    measured: `stranger order refused (UnauthorizedAgent, successful refusal tx ${refused.sig}); allowlisted agent order landed (OrderSettled)`,
+    measured: `stranger order refused (UnauthorizedAgent, successful refusal tx ${refused.sig}); allowlisted agent order landed (OrderSettled); oracle binding ${binding.field} == ${binding.feed}`,
   };
 });
