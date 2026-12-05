@@ -353,3 +353,94 @@ test("correct_hawkeye_data_lands — the real CPI's authenticated response upgra
   // authority PDA (the venue moved the position, not the seat).
   strictEqual(delegationSeatIntact(fixture), true);
 });
+
+// Builds the §3.10 `reduce_only_close` instruction (the 08 account shape —
+// permissionless caller, the order-CPI tails).
+function closeIx(fixture, callerAddress, args = {}) {
+  const ownerAddress = fixture.owner.address;
+  const data = coder.instruction.encode("reduce_only_close", {
+    market: publicKey(args.market ?? SOL_PERP_MARKET),
+    max_slippage_bp_override: args.max_slippage_bp_override ?? null,
+  });
+  return {
+    programAddress: GUARDIAN_PROGRAM_ID,
+    accounts: [
+      { address: callerAddress, role: 2 }, // permissionless signer
+      { address: policyPda(ownerAddress), role: 1 }, // policy (mut)
+      { address: authorityPda(ownerAddress), role: 1 }, // signs the CPI (writable)
+      { address: traderAccountPda(ownerAddress), role: 1 },
+      { address: publicKey(args.market ?? SOL_PERP_MARKET).toBase58(), role: 1 }, // orderbook (mut)
+      { address: PERP_ASSET_MAP, role: 1 },
+      { address: PHOENIX_LOG_AUTHORITY, role: 0 },
+      { address: PHOENIX_GLOBAL_CONFIGURATION, role: 1 },
+      { address: HAWKEYE_PROGRAM_ID, role: 0 },
+      { address: PHOENIX_PROGRAM_ID, role: 0 },
+      { address: GLOBAL_TRADER_INDEX[0], role: 1 },
+      { address: ACTIVE_TRADER_BUFFER[0], role: 1 },
+      { address: SPLINE, role: 1 },
+    ],
+    data,
+  };
+}
+
+// Sends a `reduce_only_close` as `signer`, padded with a nonce transfer.
+// Throws on abort.
+async function closeTx(fixture, signer, args = {}) {
+  const rec = await sendTx(
+    fixture.litesvm,
+    [nonceInstruction(fixture), closeIx(fixture, signer.address, args)],
+    [fixture.payer, signer],
+  );
+  if (!rec.ok) {
+    const err = new Error(`reduce_only_close failed: ${rec.errName}`);
+    err.sig = rec.sig;
+    throw err;
+  }
+  return rec.sig;
+}
+
+test("forged_close_data_is_not_placed — the same forgery at the §3.10 close site is a BadReturnData refusal (third site per the fix-round ruling)", async () => {
+  const fixture = await armedAndFunded();
+
+  // Position source first: the open rides the REAL venue (a fill), so the
+  // forged close below has a real position to "close" — and its not-placed
+  // verdict means that position must still be there afterwards.
+  const open = await orderTx(fixture, fixture.owner, BUY_RISK_INCREASING);
+  strictEqual(decodedEvents(idl, logsOf(open)).filter((e) => e.name === "OrderSettled").length, 1);
+
+  // The forge, deployed exactly as at the order site: the forger binary AT
+  // the pinned Phoenix program id answers the close CPI with hostile bytes.
+  fixture.litesvm.addProgram(PHOENIX_PROGRAM_ID, new Uint8Array(readFileSync(FORGER_SO)));
+
+  const sig = await closeTx(fixture, fixture.stranger);
+
+  // The CPI DID fire — the refusal below is the post-CPI authentication
+  // failing, not a pre-CPI check.
+  strictEqual(logsOf(sig).some((line) => line.includes(`Program ${PHOENIX_PROGRAM_ID} invoke`)), true);
+
+  // Refusal-class landing (§7, the ruling): the transaction SUCCEEDS,
+  // `Refusal` carries `BadReturnData` with the §7 auth step as its
+  // check_index, and NO `OrderSettled` exists — the close is treated as NOT
+  // PLACED (the old landing for a foreign pid here was an `AccountMismatch`
+  // ABORT — misuse class, the wrong split for forged data).
+  expectRefusal(sig, "BadReturnData");
+  const refusal = decodedEvents(idl, logsOf(sig)).find((e) => e.name === "Refusal");
+  strictEqual(refusal.data.details.check_index, 9);
+  strictEqual(
+    decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "OrderSettled").length,
+    0,
+  );
+
+  // The position survived: a real venue close would move it (the venue's own
+  // fill line is absent — the forger matched nothing).
+  strictEqual(
+    logsOf(sig).some((line) => line.includes("Successfully added position to selected trader")),
+    false,
+  );
+
+  // State re-read consistent with NOT PLACED (§7): the delegation seat still
+  // holds the authority PDA and the rope's trip state is still `armed`.
+  strictEqual(delegationSeatIntact(fixture), true);
+  const policyData = Buffer.from(fixture.litesvm.getAccount(policyPda(fixture.owner.address)).data);
+  strictEqual(policyData[POLICY_TRIP_STATE_OFFSET], TRIP_STATE_ARMED);
+});

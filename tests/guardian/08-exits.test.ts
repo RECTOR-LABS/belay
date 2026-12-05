@@ -443,9 +443,9 @@ test("stranger_can_reduce_only_close — open order-path position, stranger clos
   const sig = await closeTxOk(fixture, fixture.stranger);
   const settled = settledEvents(sig);
   strictEqual(settled.length, 1);
-  // Task 5 honesty ruling: the fill receipt is `unknown` until Task 10's S-4
-  // auth — never a guessed `filled`.
-  strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
+  // S-4 (Task 10, third site per the fix-round ruling): the close filled and
+  // the authenticated response evidences executed lots — `filled`.
+  strictEqual(settled[0].data.outcome.Filled !== undefined, true);
   strictEqual(settled[0].data.risk_class.ReduceOnly !== undefined, true);
   // The long position closes with a sell-side order.
   strictEqual(settled[0].data.side.Short !== undefined, true);
@@ -486,12 +486,13 @@ test("exits_pass_in_killed_state — kill first, then stranger close passes and 
   strictEqual(ownerSettled[0].data.risk_class.ReduceOnly !== undefined, true);
 
   // And a STRANGER's permissionless close passes too — de-risking is never
-  // gated on trip state (S-2).
+  // gated on trip state (S-2). S-4 (Task 10, third site): the fill is
+  // authenticated — `filled`.
   const sig = await closeTxOk(fixture, fixture.stranger);
   const settled = settledEvents(sig);
   strictEqual(settled.length, 1);
   strictEqual(settled[0].data.risk_class.ReduceOnly !== undefined, true);
-  strictEqual(settled[0].data.outcome.Unknown !== undefined, true);
+  strictEqual(settled[0].data.outcome.Filled !== undefined, true);
 });
 
 test("exits_refused_after_revoke — NotDelegated misuse aborts on both exits (§6 landing split)", async () => {

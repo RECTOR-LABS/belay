@@ -6,8 +6,10 @@
 //! by construction and slippage-bounded by the policy's `max_slippage_bp`
 //! (an override may only TIGHTEN the band). Landing follows §6's split:
 //! `NotDelegated` is the misuse abort, allowlist failures land as §7 domain
-//! refusals, and the fill receipt is honest `unknown` until Task 10's S-4
-//! auth (the Task 5 ruling — never a guessed `filled`).
+//! refusals, and the receipt is S-4-authenticated (§7, third site per the
+//! fix-round ruling): a decoded, authenticatable response with executed lots
+//! lands `filled`; a zero-fill close stays honest `unknown` — never a
+//! guessed `filled`; a forged response refuses `BadReturnData`.
 
 use crate::checks;
 use crate::error::GuardianError;
@@ -16,8 +18,8 @@ use crate::events::{
 };
 use crate::instructions::order::{
     authority_bump, check_index, hawkeye_view_bbo, hawkeye_view_margin_for_asset, load_authority,
-    load_policy, mark_price_ticks, mark_reference, orderbook_asset_id, position_notional_cents,
-    tail_accounts,
+    load_policy, mark_price_ticks, mark_reference, match_engine_response, orderbook_asset_id,
+    position_notional_cents, response_fill_evidence, tail_accounts,
 };
 use crate::instructions::trader::{
     global_configuration_bytes, log_authority_bytes, phoenix_id_bytes, to_anchor_instruction,
@@ -25,7 +27,6 @@ use crate::instructions::trader::{
 };
 use anchor_lang::prelude::*;
 
-use phoenix_rise::ix::constants::PHOENIX_PROGRAM_ID;
 use phoenix_rise::ix::hawkeye::{ViewAssetReturn, HAWKEYE_PROGRAM_ID};
 use phoenix_rise::ix::market_order::{
     create_place_market_order_delegated_ix, MarketOrderDelegatedParams, MarketOrderParams,
@@ -82,10 +83,10 @@ pub struct ReduceOnlyClose<'info> {
     #[account(constraint = global_configuration.key().as_ref() == global_configuration_bytes() @ GuardianError::AccountMismatch)]
     pub global_configuration: UncheckedAccount<'info>,
 
-    /// Hawkeye margin-view program (S-4). The pinned mainnet id is accepted at
-    /// this stub site; full return-data authentication is Task 10.
+    /// Hawkeye margin-view program (S-4): the view CPIs' return data
+    /// authenticates against this pinned id in `decode_return`.
     ///
-    /// CHECK: the pinned Hawkeye id, per the S-4 stub contract.
+    /// CHECK: the pinned Hawkeye id; the view return data must carry it (S-4).
     #[account(constraint = hawkeye_program.key().as_ref() == HAWKEYE_PROGRAM_ID.as_ref() @ GuardianError::AccountMismatch)]
     pub hawkeye_program: UncheckedAccount<'info>,
 
@@ -259,16 +260,33 @@ pub fn reduce_only_close<'a>(
         &[authority_seeds],
     )?;
 
-    // S-4 stub (Task 10 hook): the pinned Phoenix id is accepted at this stub
-    // site; the full decode + return-data authentication lands in Task 10.
-    // Until then the receipt is honest `unknown` — a zero-fill clamp would
-    // land here too, so a guessed `filled` is never emitted (§7).
-    let (return_pid, _) = anchor_lang::solana_program::program::get_return_data()
-        .ok_or_else(|| error!(GuardianError::AccountMismatch))?;
-    if return_pid.as_ref() != PHOENIX_PROGRAM_ID.as_ref() {
-        return err!(GuardianError::AccountMismatch);
-    }
-
+    // S-4 return-data authentication (§7, third site per the fix-round
+    // ruling): the direct close CPI's response is the matching-engine
+    // response — the same decode + verify the order path runs
+    // (`match_engine_response`). A forged or undecodable response is the §6
+    // domain refusal `BadReturnData`: the close is treated as NOT PLACED — a
+    // successful transaction carrying `Refusal` with the §7 auth step as its
+    // check_index, and NO `OrderSettled` (the old landing for a foreign pid
+    // here was an `AccountMismatch` ABORT — misuse class, the wrong split
+    // for forged data). §3.10 writes no pre-CPI state, so the refusal is
+    // genuinely zero-state; every post-close read stays on the accounts,
+    // never on unverified return data.
+    let response = match match_engine_response() {
+        Ok(response) => response,
+        Err(GuardianError::BadReturnData) => {
+            return refuse(
+                RefusalReason::BadReturnData,
+                check_index::RETURN_DATA_AUTH,
+                RefusalDetails::default(),
+            );
+        }
+        Err(e) => return Err(anchor_lang::error::Error::from(e)),
+    };
+    // Receipt (the Task 5→10 handoff, A8): the authenticated response's
+    // executed lots upgrade a filled close to `filled`; a zero-fill close
+    // (venue clamp on a flat probe) stays honest `unknown` — never a guessed
+    // `filled` (§7).
+    let filled = response_fill_evidence(&response) > 0;
     emit!(OrderSettled {
         policy_pda: ctx.accounts.policy.key(),
         agent_key: caller,
@@ -279,12 +297,20 @@ pub fn reduce_only_close<'a>(
         },
         notional_usd_cents: position_cents,
         risk_class: RiskClass::ReduceOnly,
-        outcome: Outcome::Unknown,
+        outcome: if filled {
+            Outcome::Filled
+        } else {
+            Outcome::Unknown
+        },
         refusal_reason: None,
         slot,
         landed_slot: Some(slot),
     });
-    Ok(OrderOutcome::Unknown)
+    Ok(if filled {
+        OrderOutcome::Filled
+    } else {
+        OrderOutcome::Unknown
+    })
 }
 
 /// Builds the Phoenix `PlaceMarketOrderDelegated` close packet (phoenix-rise-ix
