@@ -2,6 +2,7 @@ use crate::checks;
 use crate::error::GuardianError;
 use crate::events::{
     OrderOutcome, OrderSettled, Outcome, Refusal, RefusalDetails, RefusalReason, RiskClass, Side,
+    SnapshotWritten,
 };
 use crate::instructions::trader::{
     global_configuration_bytes, log_authority_bytes, phoenix_id_bytes, to_anchor_instruction,
@@ -116,8 +117,9 @@ pub struct Order<'info> {
 /// a domain refusal lands as a successful transaction with a `Refusal` event
 /// and `Ok(OrderOutcome::Refused)` return data, zero state change (§7).
 pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutcome> {
-    let slot = Clock::get()?.slot;
-    let policy = load_policy(&ctx.accounts.policy)?;
+    let clock = Clock::get()?;
+    let slot = clock.slot;
+    let mut policy = load_policy(&ctx.accounts.policy)?;
     let authority = load_authority(&policy, &ctx.accounts.authority_pda)?;
     let signer = ctx.accounts.signer.key();
 
@@ -176,45 +178,34 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
     // not a refusal (§6 landing split).
     checks::ensure_delegation(&ctx.accounts.trader_account, &authority)?;
 
-    // Checks 4–6 are STUB positions in the §3.9 check chain — the chain order
-    // is frozen NOW so Tasks 6/7 slot their checks in without reordering:
-    //
-    // Check 4 (S-11, Task 6): baseline validity — newest pre-midnight snapshot
-    //   ≤ 60 min old, else `StaleBaseline` refusal (check_index 4), read from
-    //   the policy account's `baseline` slot. Stub: no-op, passes.
-    //
+    // Check 4 (S-11, Task 6): baseline validity — the newest pre-midnight
+    // snapshot exists and is ≤ 60 minutes old, else `StaleBaseline` refusal
+    // (check_index 4). Risk-increasing only: reduce-only passes under
+    // StaleBaseline (SPEC-BE §5.0) and stays available while stale (D-1).
+    if o.risk_class == OrderRiskClass::RiskIncreasing
+        && checks::ensure_baseline(&policy, &clock).is_err()
+    {
+        return refuse(
+            RefusalReason::StaleBaseline,
+            check_index::BASELINE,
+            RefusalDetails::default(),
+        );
+    }
+
     // Check 5 (FR-06, Task 7): on-chain tripwire — oracle age ≤
     //   `tripwire_stale_slots` and |oracle − mark|/mark ≤
     //   `tripwire_divergence_bp`, else `VenueTripwire` refusal (check_index 5)
     //   plus `trip_state → reduce_only`; needs `oracle_price_account` /
     //   `market_stats` accounts, added by Task 7. Stub: no-op, passes.
-    //
-    // Check 6 (S-3/ADR-5, Task 6): daily-loss identity D = B − E_now < limit,
-    //   else `DailyLossLimit` refusal (check_index 6); E_now is the same
-    //   Hawkeye margin read taken below (S-11: snapshot write precedes it).
-    let _ = (
-        check_index::TRIPWIRE,
-        check_index::BASELINE,
-        check_index::DAILY_LOSS,
-    );
+    let _ = check_index::TRIPWIRE;
 
-    // Check 7, leg 1: market allowlist — before any venue read. Bind the
-    // ACCOUNT actually read and CPI'd, never the caller-supplied argument.
-    let traded_market = ctx.accounts.market.key();
-    if checks::ensure_market(&policy, &traded_market).is_err() {
-        return refuse(
-            RefusalReason::MarketNotAllowed,
-            check_index::CAPS,
-            RefusalDetails {
-                market: Some(traded_market),
-                ..RefusalDetails::default()
-            },
-        );
-    }
+    // Check 6 fires at its canonical §3.9 position (row 6, before every row-7
+    // check) at the E_now site below — the same Hawkeye margin read the D-2
+    // order_path snapshot records (S-11: one read, snapshot and check).
 
     let tails = tail_accounts(ctx.remaining_accounts.to_vec())?;
-    // E_now via Hawkeye `ViewMargin` (§3.14): the single equity read the caps,
-    // leverage and (Task 6) daily-loss checks share.
+    // E_now via Hawkeye `ViewMargin` (§3.14): the single equity read the
+    // daily-loss (check 6), caps and leverage checks share.
     let margin = match hawkeye_view_margin(
         ctx.accounts.phoenix_program.to_account_info(),
         ctx.accounts.global_configuration.to_account_info(),
@@ -234,6 +225,34 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
         Err(e) => return Err(anchor_lang::error::Error::from(e)),
     };
     let equity_cents = margin_cents(&margin);
+
+    // Check 6 (S-3/ADR-5): `D = B − E_now < daily_loss_limit_usd_cents`, else
+    // `DailyLossLimit` refusal (check_index 6); risk-increasing only. E_now is
+    // the read the D-2 order_path snapshot records before the CPI; a
+    // DailyLossLimit refusal never closes anything (FR-04).
+    if o.risk_class == OrderRiskClass::RiskIncreasing
+        && checks::ensure_daily_loss(&policy, equity_cents).is_err()
+    {
+        return refuse(
+            RefusalReason::DailyLossLimit,
+            check_index::DAILY_LOSS,
+            RefusalDetails::default(),
+        );
+    }
+
+    // Check 7, leg 1: market allowlist. Bind the ACCOUNT actually read and
+    // CPI'd, never the caller-supplied argument.
+    let traded_market = ctx.accounts.market.key();
+    if checks::ensure_market(&policy, &traded_market).is_err() {
+        return refuse(
+            RefusalReason::MarketNotAllowed,
+            check_index::CAPS,
+            RefusalDetails {
+                market: Some(traded_market),
+                ..RefusalDetails::default()
+            },
+        );
+    }
 
     // Check 7, legs 2–3: exposure caps, then POST-fill leverage.
     if checks::ensure_caps(&policy, equity_cents, o.notional_usd_cents).is_err() {
@@ -356,8 +375,26 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
         )?,
     };
 
-    // All checks passed — CPI into Phoenix through the pinned typed contexts
-    // (§3.9 effect). The authority PDA signs with its stored bump.
+    // All checks passed — record the D-2 order_path snapshot (the same E_now
+    // read check 6 measured, S-11) and persist the policy, then CPI into
+    // Phoenix through the pinned typed contexts (§3.9 effect). The write rides
+    // the CPI path only: a refusal lands with zero state change (§7), and an
+    // abort rolls the write back with the transaction.
+    let written = policy.record_snapshot(
+        equity_cents,
+        clock.unix_timestamp,
+        slot,
+        SnapshotWriter::OrderPath,
+    );
+    policy.try_serialize(&mut &mut ctx.accounts.policy.try_borrow_mut_data()?[..])?;
+    emit!(SnapshotWritten {
+        equity_usd_cents: written.equity_usd_cents,
+        taken_at: written.taken_at,
+        slot: written.slot,
+        writer: written.writer,
+    });
+
+    // The authority PDA signs with its stored bump.
     let order_ix = place_market_order_delegated_ix(
         &authority,
         &ctx.accounts.trader_account.key(),
@@ -429,8 +466,9 @@ pub fn order<'a>(ctx: Context<'a, Order<'a>>, o: OrderArgs) -> Result<OrderOutco
 // --- policy loading ----------------------------------------------------------
 
 /// Decodes and PDA-verifies the policy record (§4). Constraint failures are
-/// misuse aborts.
-fn load_policy(info: &UncheckedAccount) -> Result<Policy> {
+/// misuse aborts. Shared with `snapshot_equity` (§3.14), which re-runs the
+/// same decode + PDA verification without any owner guard (permissionless).
+pub(crate) fn load_policy(info: &UncheckedAccount) -> Result<Policy> {
     use anchor_lang::AccountDeserialize;
     require!(info.owner == &crate::ID, GuardianError::AccountMismatch);
     let policy = Policy::try_deserialize(&mut &info.try_borrow_data()?[..])?;
@@ -484,8 +522,9 @@ fn tail_accounts<'a>(remaining: Vec<AccountInfo<'a>>) -> Result<Tails<'a>> {
 /// CPIs Hawkeye `ViewMargin` and decodes the return. S-4 stub: the pinned
 /// Hawkeye id is verified at the decode site; full authentication is Task 10.
 /// No anchor CpiContext across the pubkey major boundary — the instruction
-/// moves field-by-field like the DelegateTrader bridge in `trader.rs`.
-fn hawkeye_view_margin<'a>(
+/// moves field-by-field like the DelegateTrader bridge in `trader.rs`. Shared
+/// with `snapshot_equity` (§3.14), which reads equity the same way.
+pub(crate) fn hawkeye_view_margin<'a>(
     phoenix_program: AccountInfo<'a>,
     global_config: AccountInfo<'a>,
     gti: AccountInfo<'a>,
@@ -580,8 +619,8 @@ fn decode_return<T>(
 /// Quote-lot → cent conversion (contract §4 units): one quote lot is
 /// $0.000001 (QUOTE_LOT_DECIMALS 6, phoenix-rise-math), so cents = lots/10_000.
 /// A negative effective collateral reads as zero and fails closed downstream
-/// (`ensure_caps`).
-fn margin_cents(margin: &ViewMarginReturn) -> u64 {
+/// (`ensure_caps`). Shared with `snapshot_equity` (§3.14).
+pub(crate) fn margin_cents(margin: &ViewMarginReturn) -> u64 {
     if margin.effective_collateral_quote_lots <= 0 {
         return 0;
     }

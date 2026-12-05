@@ -30,7 +30,9 @@ import {
   policyPda,
   registerTraderAccount,
   revokeDelegation,
+  sendSnapshotEquity,
   sendTx,
+  setClock,
   SOL_PERP_MARKET,
   traderAccountPda,
 } from "./harness.ts";
@@ -248,12 +250,22 @@ async function depositCollateral(fixture, owner, usdAtoms) {
 }
 
 // Armed policy + funded trader: the common fixture for the bound tests.
+// Task 6 (S-11): risk-increasing orders refuse with `StaleBaseline` without a
+// valid baseline — snapshot pre-midnight, cross the UTC midnight (the §3.14
+// promotion promotes the T_PRE snapshot), and freeze the clock ~40 minutes
+// into the 60-minute freshness window for every order below.
+const BASELINE_TAKEN_AT = 1_735_689_600n - 1800n; // 2024-12-31T23:30:00Z
+
 async function armedAndFunded(ropeOverrides = {}) {
   const fixture = await loadFixture();
   fixture.nonce = 0;
   const traderAccount = await registerTraderAccount(fixture, fixture.owner);
   await delegateAndArm({ fixture, traderAccount, rope: { ...DEMO_ROPE, ...ropeOverrides } });
   await depositCollateral(fixture, fixture.owner, DEPOSIT_ATOMS);
+  setClock(fixture, BASELINE_TAKEN_AT);
+  await sendSnapshotEquity(fixture, fixture.stranger);
+  setClock(fixture, BASELINE_TAKEN_AT + 2400n); // 00:10 — promotion fires
+  await sendSnapshotEquity(fixture, fixture.stranger);
   return fixture;
 }
 

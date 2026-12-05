@@ -7,6 +7,7 @@ pub mod revoke_agent;
 pub mod revoke_delegation;
 pub mod set_auto_close;
 pub mod set_limits;
+pub mod snapshot_equity;
 pub mod trader;
 
 pub use add_agent::AddAgent;
@@ -18,3 +19,4 @@ pub use revoke_agent::RevokeAgent;
 pub use revoke_delegation::RevokeDelegation;
 pub use set_auto_close::SetAutoClose;
 pub use set_limits::SetLimits;
+pub use snapshot_equity::SnapshotEquity;

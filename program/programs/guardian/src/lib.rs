@@ -20,9 +20,10 @@ use instructions::revoke_agent::__client_accounts_revoke_agent;
 use instructions::revoke_delegation::__client_accounts_revoke_delegation;
 use instructions::set_auto_close::__client_accounts_set_auto_close;
 use instructions::set_limits::__client_accounts_set_limits;
+use instructions::snapshot_equity::__client_accounts_snapshot_equity;
 use instructions::{
     AddAgent, CreatePolicyAndDelegate, Kill, Order, Rearm, RevokeAgent, RevokeDelegation,
-    SetAutoClose, SetLimits,
+    SetAutoClose, SetLimits, SnapshotEquity,
 };
 use state::RopeArgs;
 
@@ -80,5 +81,13 @@ pub mod guardian {
         o: state::OrderArgs,
     ) -> Result<events::OrderOutcome> {
         instructions::order::order(ctx, o)
+    }
+
+    /// §3.14 `snapshot_equity`: permissionless equity write (S-11, D-1/D-2).
+    /// Any signer writes `latest_snapshot` (writer `keeper`/`owner`); the
+    /// promoted `baseline` feeds the `order` path's baseline and daily-loss
+    /// checks (§3.9 rows 4/6).
+    pub fn snapshot_equity<'info>(ctx: Context<'info, SnapshotEquity<'info>>) -> Result<()> {
+        instructions::snapshot_equity::snapshot_equity(ctx)
     }
 }

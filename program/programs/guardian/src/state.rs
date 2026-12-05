@@ -28,6 +28,16 @@ pub enum DelegateState {
     PolicyPda,
 }
 
+/// Seconds per UTC day — the S-11 promotion rule's boundary unit (§3.14).
+const SECS_PER_DAY: i64 = 86_400;
+
+/// UTC midnight of `unix_timestamp`'s day: the most recent 00:00 UTC boundary.
+/// A snapshot at/after this boundary is post-midnight; one strictly before it
+/// is pre-midnight. `rem_euclid` keeps this correct for pre-1970 stamps too.
+pub(crate) fn utc_day_start(unix_timestamp: i64) -> i64 {
+    unix_timestamp - unix_timestamp.rem_euclid(SECS_PER_DAY)
+}
+
 /// Snapshot of the equity baseline (S-11, ADR-5). Units per contract §4.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Snapshot {
@@ -165,6 +175,41 @@ impl Policy {
             daily_loss_limit_usd_cents: self.daily_loss_limit_usd_cents,
             markets_allowlist: self.markets().to_vec(),
         }
+    }
+
+    /// §3.14 snapshot write + the S-11 promotion rule: `latest_snapshot` is
+    /// replaced with the fresh read, and when the previous latest snapshot
+    /// precedes the UTC midnight the new one follows, it is promoted to
+    /// `baseline` (the newest pre-midnight snapshot). A post-midnight snapshot
+    /// never becomes the baseline: with only post-midnight snapshots present,
+    /// the baseline stays unset or keeps the last pre-midnight value (D-1:
+    /// `StaleBaseline` for risk-increasing orders). Returns the written
+    /// `latest_snapshot` for the `SnapshotWritten` event.
+    pub fn record_snapshot(
+        &mut self,
+        equity_usd_cents: u64,
+        taken_at: i64,
+        slot: u64,
+        writer: SnapshotWriter,
+    ) -> LatestSnapshot {
+        let day_start = utc_day_start(taken_at);
+        if let Some(prev) = self.latest_snapshot {
+            if prev.taken_at < day_start {
+                self.baseline = Some(Snapshot {
+                    equity_usd_cents: prev.equity_usd_cents,
+                    taken_at: prev.taken_at,
+                    slot: prev.slot,
+                });
+            }
+        }
+        let latest = LatestSnapshot {
+            equity_usd_cents,
+            taken_at,
+            slot,
+            writer,
+        };
+        self.latest_snapshot = Some(latest);
+        latest
     }
 }
 

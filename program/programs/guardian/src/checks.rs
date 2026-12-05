@@ -124,3 +124,58 @@ pub fn ensure_delegation(trader_account: &UncheckedAccount, authority_pda: &Pubk
     );
     Ok(())
 }
+
+/// S-11 freshness window (§3.9 row 4; SPEC-BE §6 D-1 default): the newest
+/// pre-midnight snapshot must be at most 60 minutes old. Exactly 3600s still
+/// passes — the spec refuses when it is *older than* 60 minutes.
+const BASELINE_MAX_AGE_SECS: i64 = 3_600;
+
+/// §3.9 check 4 (S-11): the baseline is a valid day anchor — the newest
+/// PRE-midnight snapshot, at most 60 minutes old. Fail-closed (D-1): no
+/// snapshot at all, a post-midnight snapshot sitting in the baseline slot, or
+/// one older than the window all read `StaleBaseline`. Risk-increasing orders
+/// only — reduce-only paths skip this check entirely (SPEC-BE §5.0) and stay
+/// available while stale.
+///
+/// Baseline validity is checked BEFORE any daily-loss comparison (§5.5 step
+/// 4): without a valid baseline `D` is undefined.
+pub fn ensure_baseline(policy: &Policy, clock: &Clock) -> Result<()> {
+    let baseline = policy
+        .baseline
+        .as_ref()
+        .ok_or(GuardianError::StaleBaseline)?;
+    // A post-midnight snapshot is NEVER the baseline (Global Constraints);
+    // the §3.14 promotion rule keeps this slot pre-midnight — enforce it here
+    // against any future writer, too.
+    require!(
+        baseline.taken_at < utc_day_start(clock.unix_timestamp),
+        GuardianError::StaleBaseline
+    );
+    require!(
+        clock.unix_timestamp.saturating_sub(baseline.taken_at) <= BASELINE_MAX_AGE_SECS,
+        GuardianError::StaleBaseline
+    );
+    Ok(())
+}
+
+/// §3.9 check 6 (S-3, ADR-5): `D = B − E_now < daily_loss_limit_usd_cents`,
+/// else `DailyLossLimit`. `D` measures against the policy's promoted baseline
+/// — never the newest post-midnight snapshot (never lazily rolled, Global
+/// Constraints). Risk-increasing only; a refusal here never closes anything
+/// (FR-04 — `trip_close` is Task 9's separate condition-gated instruction, so
+/// `auto_close_enabled` plays no part on this path).
+///
+/// The `None` arm is unreachable on the wired path (check 4 runs first for
+/// every risk-increasing order) — fail closed regardless.
+pub fn ensure_daily_loss(policy: &Policy, equity_now_cents: u64) -> Result<()> {
+    let baseline = policy
+        .baseline
+        .as_ref()
+        .ok_or(GuardianError::DailyLossLimit)?;
+    let loss = baseline.equity_usd_cents.saturating_sub(equity_now_cents);
+    require!(
+        loss < policy.daily_loss_limit_usd_cents,
+        GuardianError::DailyLossLimit
+    );
+    Ok(())
+}

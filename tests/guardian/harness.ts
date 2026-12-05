@@ -540,6 +540,75 @@ export async function revokeDelegation(opts = {}) {
   return { policyPda: policy, authorityPda: authority, txSig: rec.sig };
 }
 
+// --- S-11 snapshot path (Task 6) ----------------------------------------------
+
+// §3.14 `snapshot_equity` over the §4 PDAs and the fixture's ViewMargin tails
+// (gti/atb arenas): permissionless — the caller takes the writer tag (keeper
+// for a non-owner, owner for the policy owner; the order path writes inline).
+export function snapshotEquityIx(fixture, callerAddress) {
+  const ownerAddress = fixture.owner.address;
+  const idl = JSON.parse(readFileSync(idlPath, "utf8"));
+  const data = new BorshCoder(idl).instruction.encode("snapshot_equity", {});
+  return {
+    programAddress: GUARDIAN_PROGRAM_ID,
+    accounts: [
+      { address: callerAddress, role: 2 }, // permissionless signer
+      { address: policyPda(ownerAddress), role: 1 }, // policy (mut)
+      { address: traderAccountPda(ownerAddress), role: 1 }, // trader (mut)
+      { address: HAWKEYE_PROGRAM_ID, role: 0 },
+      { address: PHOENIX_PROGRAM_ID, role: 0 },
+      { address: PHOENIX_GLOBAL_CONFIGURATION, role: 1 },
+      { address: FIXTURE_JSON.addresses.perpAssetMap, role: 1 },
+      { address: FIXTURE_JSON.addresses.globalTraderIndex[0], role: 1 },
+      { address: FIXTURE_JSON.addresses.activeTraderBuffer[0], role: 1 },
+    ],
+    data,
+  };
+}
+
+// Sends a permissionless snapshot as `caller`; throws on abort. Snapshots
+// repeat byte-identically across clock steps (same accounts, same data), and
+// LiteSVM rejects a repeated message shape outright (sendTx note) — pad with
+// a varying payer transfer so each snapshot message is unique.
+export async function sendSnapshotEquity(fixture, caller) {
+  fixture.snapNonce = (fixture.snapNonce ?? 0n) + 1n;
+  const pad = {
+    programAddress: "11111111111111111111111111111111",
+    accounts: [
+      { address: fixture.payer.address, role: 3 },
+      { address: fixture.stranger.address, role: 1 },
+    ],
+    data: Buffer.from((() => {
+      const d = Buffer.alloc(12);
+      d.writeUInt32LE(2, 0); // system transfer
+      d.writeBigUInt64LE(fixture.snapNonce, 4);
+      return d;
+    })()),
+  };
+  const rec = await sendTx(
+    fixture.litesvm,
+    [pad, snapshotEquityIx(fixture, caller.address)],
+    [fixture.payer, caller],
+  );
+  if (!rec.ok) {
+    throw new Error(`snapshot_equity failed: ${rec.errName}\n${rec.logs.join("\n")}`);
+  }
+  return rec;
+}
+
+// Overwrites the LiteSVM Clock sysvar: `unixTimestamp` drives the program's
+// Clock reads (taken_at stamps, baseline age math); the slot advances by
+// `slotBump` per call so the blockhash lifetime stays safe. Pusher-independent
+// time control for the S-11 tests. A larger `slotBump` clears Phoenix's
+// 150-slot deposit cooldown before a withdrawal leg.
+export function setClock(fixture, unixTimestamp, slotBump = 1n) {
+  const svm = fixture.litesvm;
+  const clock = svm.getClock();
+  clock.slot += slotBump;
+  clock.unixTimestamp = BigInt(unixTimestamp);
+  svm.setClock(clock);
+}
+
 // Decodes every guardian event in a receipt's logs through the IDL event coder.
 export function decodedEvents(idl, logs) {
   const coder = new BorshCoder(idl);

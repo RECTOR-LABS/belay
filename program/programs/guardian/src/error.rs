@@ -46,4 +46,14 @@ pub enum GuardianError {
     SlippageBandExceeded,
     /// SPEC-BE §6: FR-06 tripwire breach (§3.9 row 2/5), same refusal landing.
     VenueTripwire,
+    /// SPEC-BE §6: the newest pre-midnight snapshot is older than 60 minutes,
+    /// or none exists (S-9g/h/i/j; D-1 fail-closed) — risk-increasing orders
+    /// only. On the order path this is a domain refusal (successful tx), not
+    /// an abort; the variant carries the typed check result.
+    StaleBaseline,
+    /// SPEC-BE §6: `D = B − E_now ≥ daily_loss_limit_usd_cents` (risk-increasing
+    /// only; S-3, ADR-5), measured against the promoted pre-midnight baseline.
+    /// On the order path this is a domain refusal (successful tx); it never
+    /// closes a position (FR-04 — `trip_close` is the separate gated path).
+    DailyLossLimit,
 }

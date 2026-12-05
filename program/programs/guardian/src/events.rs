@@ -1,4 +1,4 @@
-use crate::state::PolicySnapshot;
+use crate::state::{PolicySnapshot, SnapshotWriter};
 use anchor_lang::prelude::*;
 
 /// PROGRAM-SPEC §5 event set. Task 3 emits `PolicyTransition` only; the rest of
@@ -151,4 +151,17 @@ pub struct PolicyTransition {
     pub previous: Option<PolicySnapshot>,
     pub new: PolicySnapshot,
     pub owner: Pubkey,
+}
+
+/// §5 snapshot event (SPEC-BE §4 `snapshot` entity fields): the equity read,
+/// the `Clock`-stamped `taken_at` (seconds UTC), the slot, and the closed §5
+/// writer that produced it (`order_path` inline, permissionless `keeper`,
+/// owner via the API). Emitted by `snapshot_equity` (§3.14) and by the `order`
+/// path's inline write (D-2).
+#[event]
+pub struct SnapshotWritten {
+    pub equity_usd_cents: u64,
+    pub taken_at: i64,
+    pub slot: u64,
+    pub writer: SnapshotWriter,
 }
