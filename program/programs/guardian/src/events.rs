@@ -78,11 +78,14 @@ pub enum Side {
     Short,
 }
 
-/// §5 closed risk classes.
+/// §5 closed risk classes (SPEC-BE §4: `risk_increasing · reduce_only ·
+/// cancel · …`); `Cancel` appends for §3.11 `cancel_all`'s receipt — the
+/// append keeps every existing variant index stable.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RiskClass {
     RiskIncreasing,
     ReduceOnly,
+    Cancel,
 }
 
 /// §5 closed outcomes; `Unknown` is emitted only when the CPI result cannot be

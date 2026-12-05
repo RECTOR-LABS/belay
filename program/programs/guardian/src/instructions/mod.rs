@@ -1,8 +1,10 @@
 pub mod add_agent;
+pub mod cancel_all;
 pub mod create_policy_and_delegate;
 pub mod kill;
 pub mod order;
 pub mod rearm;
+pub mod reduce_only_close;
 pub mod revoke_agent;
 pub mod revoke_delegation;
 pub mod set_auto_close;
@@ -12,10 +14,12 @@ pub mod trader;
 pub mod trip;
 
 pub use add_agent::AddAgent;
+pub use cancel_all::CancelAll;
 pub use create_policy_and_delegate::CreatePolicyAndDelegate;
 pub use kill::Kill;
 pub use order::Order;
 pub use rearm::Rearm;
+pub use reduce_only_close::ReduceOnlyClose;
 pub use revoke_agent::RevokeAgent;
 pub use revoke_delegation::RevokeDelegation;
 pub use set_auto_close::SetAutoClose;

@@ -12,10 +12,12 @@ pub mod state;
 // via `crate::` paths; keep them (crate-visibly) at the root. The Context
 // structs reach the program module through `use super::*`.
 use instructions::add_agent::__client_accounts_add_agent;
+use instructions::cancel_all::__client_accounts_cancel_all;
 use instructions::create_policy_and_delegate::__client_accounts_create_policy_and_delegate;
 use instructions::kill::__client_accounts_kill;
 use instructions::order::__client_accounts_order;
 use instructions::rearm::__client_accounts_rearm;
+use instructions::reduce_only_close::__client_accounts_reduce_only_close;
 use instructions::revoke_agent::__client_accounts_revoke_agent;
 use instructions::revoke_delegation::__client_accounts_revoke_delegation;
 use instructions::set_auto_close::__client_accounts_set_auto_close;
@@ -23,8 +25,8 @@ use instructions::set_limits::__client_accounts_set_limits;
 use instructions::snapshot_equity::__client_accounts_snapshot_equity;
 use instructions::trip::__client_accounts_trip;
 use instructions::{
-    AddAgent, CreatePolicyAndDelegate, Kill, Order, Rearm, RevokeAgent, RevokeDelegation,
-    SetAutoClose, SetLimits, SnapshotEquity, Trip,
+    AddAgent, CancelAll, CreatePolicyAndDelegate, Kill, Order, Rearm, ReduceOnlyClose, RevokeAgent,
+    RevokeDelegation, SetAutoClose, SetLimits, SnapshotEquity, Trip,
 };
 use state::RopeArgs;
 
@@ -89,6 +91,27 @@ pub mod guardian {
     /// `trip_state → reduce_only` only; never kills.
     pub fn trip(ctx: Context<Trip>) -> Result<()> {
         instructions::trip::trip(ctx)
+    }
+
+    /// §3.10 `reduce_only_close`: permissionless reduce-only market close
+    /// (S-2) — ANY signer closes the delegated position, slippage-bounded by
+    /// the policy band; never gated on trip state, caps, leverage, baseline or
+    /// daily loss (§7: closing risk is always permitted).
+    pub fn reduce_only_close<'info>(
+        ctx: Context<'info, ReduceOnlyClose<'info>>,
+        market: Pubkey,
+        max_slippage_bp_override: Option<u16>,
+    ) -> Result<events::OrderOutcome> {
+        instructions::reduce_only_close::reduce_only_close(ctx, market, max_slippage_bp_override)
+    }
+
+    /// §3.11 `cancel_all`: permissionless cancel of all resting and
+    /// conditional orders in one market (S-2) — ANY signer pulls pending risk;
+    /// never gated on trip state or conditions.
+    pub fn cancel_all<'info>(
+        ctx: Context<'info, CancelAll<'info>>,
+    ) -> Result<events::OrderOutcome> {
+        instructions::cancel_all::cancel_all(ctx)
     }
 
     /// §3.14 `snapshot_equity`: permissionless equity write (S-11, D-1/D-2).

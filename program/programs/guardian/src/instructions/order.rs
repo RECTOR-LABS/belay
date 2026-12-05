@@ -40,8 +40,9 @@ const ORDERBOOK_HEADER_MIN_LEN: usize = ORDERBOOK_TICK_SIZE_OFFSET + 8;
 const REMAINING_ACCOUNTS: usize = 3;
 
 /// §3.9 check indices — the §3.9 table rows a `Refusal.details.check_index`
-/// names, so the owner sees exactly which bound fired (S-8, FR-14).
-mod check_index {
+/// names, so the owner sees exactly which bound fired (S-8, FR-14). The exit
+/// paths (§3.10/§3.11) name the same rows: allowlist → row 7, band → row 8.
+pub(crate) mod check_index {
     pub const CALLER: u8 = 1;
     pub const KILL_TRIP_STATE: u8 = 2;
     pub const TRIPWIRE: u8 = 5;
@@ -509,28 +510,30 @@ pub(crate) fn load_policy(info: &UncheckedAccount) -> Result<Policy> {
 }
 
 /// Verifies the authority PDA against the policy's owner (§4); returns the key.
-fn load_authority(policy: &Policy, info: &UncheckedAccount) -> Result<Pubkey> {
+/// Shared with the exit paths (§3.10/§3.11), whose CPIs the same PDA signs.
+pub(crate) fn load_authority(policy: &Policy, info: &UncheckedAccount) -> Result<Pubkey> {
     let (derived, _) =
         Pubkey::find_program_address(&[b"authority", policy.owner_wallet.as_ref()], &crate::ID);
     require!(derived == info.key(), GuardianError::AccountMismatch);
     Ok(derived)
 }
 
-fn authority_bump(policy: &Policy) -> u8 {
+pub(crate) fn authority_bump(policy: &Policy) -> u8 {
     policy.bumps[1]
 }
 
 // --- remaining accounts ------------------------------------------------------
 
-struct Tails<'a> {
-    gti: AccountInfo<'a>,
-    atb: AccountInfo<'a>,
-    spline: AccountInfo<'a>,
+pub(crate) struct Tails<'a> {
+    pub(crate) gti: AccountInfo<'a>,
+    pub(crate) atb: AccountInfo<'a>,
+    pub(crate) spline: AccountInfo<'a>,
 }
 
 /// Unwraps the fixed index-tail layout (one gti arena, one atb arena, spline).
-/// Wrong shape is a constraint-failure abort.
-fn tail_accounts<'a>(remaining: Vec<AccountInfo<'a>>) -> Result<Tails<'a>> {
+/// Wrong shape is a constraint-failure abort. Shared with `reduce_only_close`
+/// (§3.10), whose order-CPI account set carries the same three tails.
+pub(crate) fn tail_accounts<'a>(remaining: Vec<AccountInfo<'a>>) -> Result<Tails<'a>> {
     let mut remaining = remaining;
     if remaining.len() != REMAINING_ACCOUNTS {
         return err!(GuardianError::AccountMismatch);
@@ -589,7 +592,7 @@ pub(crate) fn hawkeye_view_margin<'a>(
 }
 
 /// CPIs Hawkeye `ViewBbo` for the market's mark reference (§3.9 check 8).
-fn hawkeye_view_bbo<'a>(
+pub(crate) fn hawkeye_view_bbo<'a>(
     phoenix_program: AccountInfo<'a>,
     global_config: AccountInfo<'a>,
     gti: AccountInfo<'a>,
@@ -659,7 +662,7 @@ pub(crate) fn margin_cents(margin: &ViewMarginReturn) -> u64 {
 
 /// CPIs Hawkeye `ViewMarginForAsset` for this market's open position (the
 /// current exposure leg of the POST-fill leverage check). Same S-4 stub.
-fn hawkeye_view_margin_for_asset<'a>(
+pub(crate) fn hawkeye_view_margin_for_asset<'a>(
     phoenix_program: AccountInfo<'a>,
     global_config: AccountInfo<'a>,
     gti: AccountInfo<'a>,
@@ -699,7 +702,9 @@ fn hawkeye_view_margin_for_asset<'a>(
 
 /// Current notional of this market's open position at the mark price, in
 /// USD cents: |base_lots| × quote lots per base LOT (micro-USD per lot).
-fn position_notional_cents(
+/// Shared with `reduce_only_close` (§3.10), whose receipt carries the closed
+/// position's notional.
+pub(crate) fn position_notional_cents(
     position: &phoenix_rise::ix::hawkeye::ViewAssetReturn,
     price_qpb: u64,
 ) -> u64 {
@@ -779,7 +784,9 @@ pub(crate) fn reference_bp_from_ticks(
 /// Mark reference for check 8, from the Hawkeye mark price ticks and the
 /// market config header. Returns `(reference_price_bp, quote_lots_per_base_lot)`;
 /// price-bp units: 1 bp = $0.0001 (so SOL at $150.00 reads 1_500_000).
-fn mark_reference(
+/// Shared with `reduce_only_close` (§3.10), whose venue packet is bounded off
+/// the same mark.
+pub(crate) fn mark_reference(
     orderbook: &AccountInfo,
     bbo: &ViewBboReturn,
 ) -> std::result::Result<(u64, u64), GuardianError> {
@@ -795,8 +802,9 @@ fn mark_reference(
 }
 
 /// Hawkeye `ViewBbo` mark ticks — the same field the §3.14 oracle reference
-/// uses; kept as a tiny accessor so Task 7's tripwire can reuse the read.
-fn mark_price_ticks(bbo: &ViewBboReturn) -> u64 {
+/// uses; shared so the §3.10 close's venue packet is bounded off the same
+/// mark the §3.9 check-8 reference uses.
+pub(crate) fn mark_price_ticks(bbo: &ViewBboReturn) -> u64 {
     bbo.mark_price_ticks
 }
 
