@@ -40,6 +40,7 @@ import {
   SPLINE,
   traderAccountPda,
   loadPolicy,
+  assertOracleBinding,
 } from "./common.ts";
 import { assertStagedPolicy } from "./trip-close.ts";
 
@@ -98,6 +99,9 @@ await runGate("G-7", async () => {
   assert(process.env.GATE_AGENT_KEYPAIR, "GATE_AGENT_KEYPAIR unset — pass the fork-created demo agent keypair path");
   const agent = Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(process.env.GATE_AGENT_KEYPAIR, "utf8"))));
 
+  // §C oracle-binding duty (trip path): same helper as g2.
+  const binding = await assertOracleBinding();
+
   // STOPPED leg: freeze publish slots, then prove the tripwire fires.
   control("stop");
   let trippedRec;
@@ -129,9 +133,17 @@ await runGate("G-7", async () => {
   const settled = guardianEvents(landed.logs).filter((e) => e.name === "OrderSettled");
   assert(settled.length === 1, `expected one OrderSettled on the resumed leg, got ${settled.length}`);
 
+  // §C duty (c): the refusal tx's Phoenix log lines ARE the venue-side
+  // stale-oracle acceptance evidence — carry them verbatim.
+  const oracleLines = trippedRec.logs.filter((l) => l.includes(PHOENIX) || /oracle|Oracle/.test(l));
   return {
     signature: landed.sig,
     slot: landed.slot,
-    measured: `stopped leg: VenueTripwire refusal in successful tx ${trippedRec.sig}, trip_state → reduce_only; resumed leg: order landed ${landed.sig} after control.sh resume`,
+    measured: [
+      `stopped leg: VenueTripwire refusal in successful tx ${trippedRec.sig}, trip_state → reduce_only; resumed leg: order landed ${landed.sig} after control.sh resume`,
+      `oracle binding ${binding.field} == ${binding.feed}`,
+      "stale-oracle acceptance rows (refusal tx logs):",
+      ...oracleLines,
+    ].join("\n"),
   };
 });

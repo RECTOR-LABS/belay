@@ -21,6 +21,7 @@ import {
   sendExpectingOutcome,
   traderAccountPda,
   traderSeats,
+  enumVariantName,
 } from "./common.ts";
 
 await runGate("G-1", async () => {
@@ -39,8 +40,8 @@ await runGate("G-1", async () => {
   const transition = events.find((e) => e.name === "PolicyTransition");
   assert(transition, `PolicyTransition event missing from the delegate tx logs: ${JSON.stringify(events.map((e) => e.name))}`);
   assert(
-    transition.data.action === 0, // PolicyAction::CreatePolicyAndDelegate
-    `unexpected PolicyTransition action ${transition.data.action}`,
+    enumVariantName(transition.data.action) === "CreatePolicyAndDelegate",
+    `unexpected PolicyTransition action ${JSON.stringify(transition.data.action)}`,
   );
   assert(transition.data.owner.equals(owner.publicKey), "PolicyTransition.owner mismatch");
 

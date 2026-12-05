@@ -26,6 +26,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { strict as assert } from "node:assert";
 import {
   Connection,
   Keypair,
@@ -271,6 +272,42 @@ export async function sendExpectingOutcome(instructions, signers, label) {
   return { sig, slot: sig ? ((await conn.getTransaction(sig, { commitment: "confirmed" }))?.slot ?? null) : null, logs, failed };
 }
 
+// §C Task-14 oracle binding (rulings [UNVERIFIED] duty): the configured feed
+// for SOL is `perp_asset_map[SOL].oracle_data[0]` — production geometry
+// (provision.ts): 48-byte header, entry base 48, oracle_data @+624 (32-byte
+// pubkey + divergence u8 + 7 pad). The order path (g2) and trip path (g7)
+// pass the perp asset map AS the oracle_price_account, so asserting the map's
+// entry feed against the operator oracle key proves oracle_price_account ==
+// configured feed on both paths.
+export const SOL_ORACLE_ENTRY_BASE = 48;
+export const SOL_ORACLE_FEED_OFFSET = 624;
+
+// Returns {field, feed} — `field` names the config slot, `feed` is the
+// configured feed address; throws when the slot is unbound.
+export async function oracleBinding() {
+  const info = await conn.getAccountInfo(pk(PERP_ASSET_MAP));
+  assert(info, `perp asset map ${PERP_ASSET_MAP} missing on ${rpcUrl}`);
+  const d = Buffer.from(info.data);
+  const feed = new PublicKey(d.subarray(SOL_ORACLE_ENTRY_BASE + SOL_ORACLE_FEED_OFFSET, SOL_ORACLE_ENTRY_BASE + SOL_ORACLE_FEED_OFFSET + 32));
+  assert(!feed.equals(PublicKey.default), "perp_asset_map[SOL].oracle_data[0] unbound — no configured feed");
+  return { field: "perp_asset_map[SOL].oracle_data[0]", feed: feed.toBase58() };
+}
+
+// Asserts the configured feed IS the operator oracle key (the key the fork
+// re-creates its oracle surface from) and returns the binding for evidence.
+export async function assertOracleBinding() {
+  const binding = await oracleBinding();
+  const oracleAddress = loadKeypair(
+    process.env.ORACLE_PUSHER_KEYPAIR ||
+      path.join(homedir(), "Documents", "secret", "belay", "belay-fork-oracle-authority.json"),
+  ).publicKey.toBase58();
+  assert(
+    binding.feed === oracleAddress,
+    `oracle binding mismatch: configured feed ${binding.feed} ≠ the operator oracle key ${oracleAddress}`,
+  );
+  return binding;
+}
+
 // Watch-item-aware trader registration for every gate: applies the
 // ExchangeStateDisallowsAction fork-state constraint (see g1.ts) and either
 // succeeds or fails with the exact constraint.
@@ -296,6 +333,14 @@ export async function registerTraderChecked(owner, payer) {
 export function venueErrorName(logs) {
   const match = logs.map((l) => l.match(/^Program log: ([A-Z][A-Za-z0-9]+): [A-Z]/)).find(Boolean);
   return match ? match[1] : null;
+}
+
+// Anchor's event coder decodes a borsh enum as {Variant: {...}} (or a plain
+// number/index); normalize to the variant NAME for comparisons.
+export function enumVariantName(value) {
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return null;
+  return Object.keys(value ?? {})[0] ?? null;
 }
 
 // Builds the demo `create_policy_and_delegate` instruction (G-1 legs).

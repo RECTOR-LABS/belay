@@ -16,6 +16,7 @@ import {
   sendAndConfirm,
   traderAccountPda,
   traderSeats,
+  enumVariantName,
 } from "./common.ts";
 
 await runGate("G-4", async () => {
@@ -35,8 +36,8 @@ await runGate("G-4", async () => {
   const transition = guardianEvents(rev.logs).find((e) => e.name === "PolicyTransition");
   assert(transition, "PolicyTransition event missing from the revoke tx logs");
   assert(
-    transition.data.action === 7, // PolicyAction::RevokeDelegation
-    `unexpected PolicyTransition action ${transition.data.action}`,
+    enumVariantName(transition.data.action) === "RevokeDelegation",
+    `unexpected PolicyTransition action ${JSON.stringify(transition.data.action)}`,
   );
 
   const restored = await traderSeats(traderAccountPda(owner.publicKey));

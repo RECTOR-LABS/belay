@@ -16,6 +16,14 @@
 # pre-seed is absent. Env: FORK_RPC_URL (default http://127.0.0.1:8899);
 # the timed gates additionally need GATE_OWNER / GATE_AGENT_KEYPAIR.
 #
+# §C Task-14 oracle-binding duties (rulings), carried by the timed gates:
+#   (a) the configured-feed field is recorded in g2/g7 evidence
+#       (`perp_asset_map[SOL].oracle_data[0]` — common.ts oracleBinding);
+#   (b) g2 asserts the binding on the ORDER path (trip path in g7 via the
+#       same helper before its legs);
+#   (c) g7's stopped leg captures the Phoenix-side stale-oracle acceptance
+#       log lines into its evidence `measured`.
+#
 # Usage: infra/fork/gates/run-gates.sh [--only g1,g4,g5 | --all]
 set -uo pipefail
 
@@ -30,7 +38,7 @@ case "${1:-}" in
   --only)
     selected="${2:-}"
     [ -n "$selected" ] || { echo "usage: run-gates.sh --only g1,g4,g5" >&2; exit 2; }
-    selected="${selected// /}"
+    selected="${selected//,/ }"
     ;;
   --all) selected="$ALL_GATES" ;;
   *) echo "usage: run-gates.sh [--only g1,g4,g5 | --all]" >&2; exit 2 ;;

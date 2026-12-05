@@ -14,7 +14,7 @@ import { TransactionInstruction } from "@solana/web3.js";
 import {
   ATB,
   BUILDER_AUTHORITY,
-  conn,
+
   freshWallet,
   GTI,
   HAWKEYE,
@@ -23,7 +23,6 @@ import {
   PHOENIX,
   pk,
   preflight,
-  registerTraderChecked,
   runGate,
   sendAndConfirm,
   traderAccountPda,
@@ -71,7 +70,9 @@ await runGate("G-3", async () => {
 
   const payer = await freshWallet(0.5);
   if (!(await conn.getAccountInfo(pk(BUILDER_TRADER)))) {
-    await registerTraderChecked(pk(BUILDER_AUTHORITY), payer);
+    throw new Error(
+      "builder trader seat missing — register_trader requires the BUILDER_AUTHORITY signature, which the gate does not hold; clone the production builder trader account instead",
+    );
   }
 
   const before = await builderCollateralQuoteLots(payer);

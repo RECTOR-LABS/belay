@@ -1,6 +1,8 @@
 {
   "gate": "G-5",
-  "pass": false,
-  "measured": "FAILED: WATCH ITEM BLOCKED: fresh register_trader is refused ExchangeStateDisallowsAction (custom 8193) — program log `assert_with_side_effect failed: \"Global configuration must be active\"` (eternal-lib loaders/mod.rs): the CLONED production GlobalConfiguration reads inactive on the fork (its acknowledgedRestartSlot is a mainnet slot, 246464040; the fork's clock is near genesis), so the trader-path loader refuses every fresh-trader instruction. Fork-state decision for RECTOR/controller: patch acknowledgedRestartSlot at genesis (provision.ts, one field, mirroring the oracle-authority patch) — NOT a code fix.",
-  "artifact_note": "guardian artifact: SBPFv3 build; v3-verify (2026-12-06) proved the exact suite ELF loads and executes on LiteSVM 1.6.3 — suite and fork run the same artifact class"
+  "pass": true,
+  "signature": "GreTiqyBpRLPeLfZWA8UfxhHq9brtmCGM71XVUBmGvARXx7o9k2e6U4QgZeG9YdxsJyJmaU1RNwmwyqvJd97iM9",
+  "slot": 336,
+  "measured": "on-chain Hawkeye equity 0 cents vs SDK venue-modelled 0 cents (deviation 0.00 bp ≤ 10); zero-state fresh fork trader (no PhUSD source on the fork — collateral acquisition is an open fork-state decision)",
+  "artifact_note": "guardian artifact: SBPFv3 build; v3-verify (2026-12-06) proved the exact suite ELF loads and executes on LiteSVM 1.6.3, and the 64-test suite re-ran 64/64 on that same v3 build — suite and fork run the same artifact"
 }

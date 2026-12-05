@@ -175,6 +175,31 @@ const cfg = await (async () => {
 if (cfg.data.length !== 2560) throw new Error(`unexpected global configuration size ${cfg.data.length}`);
 cfg.data.set(oracleAddress.toBytes(), CONFIG_ORACLE_AUTHORITY_OFFSET);
 
+// Controller ruling (2026-12-06, ledger): LAB-FORK GENESIS FIDELITY —
+// test-validator cannot reproduce mainnet restart history, so the cloned
+// config's acknowledgedRestartSlot points at a restart the fork never had;
+// the on-chain active-exchange loader ("Global configuration must be
+// active") then refuses every fresh-trader instruction. Zero it to match the
+// fork's LastRestartSlot sysvar (measured 0). Located by value with a
+// uniqueness assertion — the layout offset is not worth hand-math.
+{
+  const rise = require("@ellipsis-labs/rise");
+  const ackSlot = rise.decodeGlobalConfiguration(cfg.data).acknowledgedRestartSlot;
+  if (ackSlot !== 0n) {
+    const needle = Buffer.alloc(8);
+    needle.writeBigUInt64LE(ackSlot, 0);
+    const hits = [];
+    for (let o = 0; o + 8 <= cfg.data.length; o += 8) {
+      if (cfg.data.subarray(o, o + 8).equals(needle)) hits.push(o);
+    }
+    if (hits.length !== 1) {
+      throw new Error(`acknowledgedRestartSlot ${ackSlot}: expected exactly one u64-aligned occurrence, found ${hits.length} — revisit the patch`);
+    }
+    cfg.data.writeBigUInt64LE(0n, hits[0]);
+    console.log(`acknowledgedRestartSlot ${ackSlot} → 0 @${hits[0]} (lab-fork genesis fidelity, controller ruling)`);
+  }
+}
+
 const nowMs = BigInt(Date.now());
 map.set(oracleAddress.toBytes(), SOL_ENTRY + OFF_ORACLE_DATA); // oracle slot 0 = ours
 map.fill(0, SOL_ENTRY + OFF_ORACLE_DATA + 40, SOL_ENTRY + OFF_ORACLE_DATA + 40 * MAX_ORACLES); // dead slots out

@@ -75,11 +75,13 @@ await runGate("G-5", async () => {
   // SDK leg: the venue-modelled calc over the SAME on-chain trader state.
   const traderInfo = await conn.getAccountInfo(pk(traderAccountPda(owner.publicKey)));
   const trader = decodeTrader(Buffer.from(traderInfo.data));
+  // decodeTrader reports `nativeSolCollateral: 0` on a fresh trader when the
+  // venue's native-SOL feature is on — that is NO state, not collateral.
   const hasState =
-    trader.positions.length > 0 ||
+    (trader.positions?.len ?? 0) > 0 ||
     trader.spotCollaterals.length > 0 ||
-    trader.nativeSolCollateral !== undefined ||
-    trader.lockedDeposit !== undefined;
+    Number(trader.nativeSolCollateral ?? 0) !== 0 ||
+    (trader.lockedDeposit !== undefined && trader.lockedDeposit !== null);
   assert(!hasState, "fresh fork trader unexpectedly holds collateral/positions — extend g5 with the fork's SOL-PERP market params before measuring a nonzero-state agreement");
 
   const calculator = createMarginCalculator([], []);
@@ -88,7 +90,7 @@ await runGate("G-5", async () => {
     traderPdaIndex: 0,
     subaccounts: [{ subaccountIndex: 0, collateralBalanceQuoteLots: "0", markets: [] }],
   });
-  const sdkQuoteLots = BigInt(result.subaccounts[0].totals.effectiveCollateralQuoteLots);
+  const sdkQuoteLots = BigInt(result.subaccounts[0].margin.effectiveCollateralQuoteLots);
   // Quote lots are micro-USD (1e6 per USD); the policy stores USD cents (100 per USD).
   const sdkEquityCents = Number(sdkQuoteLots) / 10_000;
 

@@ -1,6 +1,8 @@
 {
   "gate": "G-1",
-  "pass": false,
-  "measured": "FAILED: WATCH ITEM BLOCKED: fresh register_trader is refused ExchangeStateDisallowsAction (custom 8193) — program log `assert_with_side_effect failed: \"Global configuration must be active\"` (eternal-lib loaders/mod.rs): the CLONED production GlobalConfiguration reads inactive on the fork (its acknowledgedRestartSlot is a mainnet slot, 246464040; the fork's clock is near genesis), so the trader-path loader refuses every fresh-trader instruction. Fork-state decision for RECTOR/controller: patch acknowledgedRestartSlot at genesis (provision.ts, one field, mirroring the oracle-authority patch) — NOT a code fix.",
+  "pass": true,
+  "signature": "3PSP49d8UTJfDbAPpBj4ehpg1fn2vvGhA2xGEM3yLgHeN4sxBCZLBheyLYdi8n28TThUR66q5JES87Hrga3eoGBj",
+  "slot": 327,
+  "measured": "fresh-wallet register_trader unblocked (watch item); position_authority == authority_pda CDK6iKdg43AeX9z7a2ASSqMDWKW8MTM9y9rtsQ7M42ST re-read on-chain; PolicyTransition emitted",
   "artifact_note": "guardian artifact: SBPFv3 build; v3-verify (2026-12-06) proved the exact suite ELF loads and executes on LiteSVM 1.6.3, and the 64-test suite re-ran 64/64 on that same v3 build — suite and fork run the same artifact"
 }
