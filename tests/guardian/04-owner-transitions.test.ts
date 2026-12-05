@@ -107,6 +107,7 @@ async function armedFixture() {
 
 const NEW_ROPE = Object.freeze({
   max_leverage: 10,
+  max_slippage_bp: 250,
   daily_loss_limit_usd_cents: 100_000,
   markets_allowlist: [SOL_PERP_MARKET],
 });
@@ -119,6 +120,7 @@ test("owner_set_limits_overwrites_the_rope_and_emits_previous_then_new", async (
 
   const policy = policyState(fixture.litesvm, policyPda(owner.address));
   strictEqual(policy.max_leverage, NEW_ROPE.max_leverage);
+  strictEqual(policy.max_slippage_bp, NEW_ROPE.max_slippage_bp);
   strictEqual(policy.daily_loss_limit_usd_cents.toNumber(), NEW_ROPE.daily_loss_limit_usd_cents);
   deepStrictEqual(
     policy.markets_allowlist.slice(0, policy.markets_allowlist_len).map((k) => k.toBase58()),
@@ -128,7 +130,9 @@ test("owner_set_limits_overwrites_the_rope_and_emits_previous_then_new", async (
   const events = transitionsOf(rec.sig, "SetLimits");
   strictEqual(events.length, 1);
   strictEqual(events[0].data.previous.max_leverage, DEMO_ROPE.max_leverage);
+  strictEqual(events[0].data.previous.max_slippage_bp, DEMO_ROPE.max_slippage_bp);
   strictEqual(events[0].data.new.max_leverage, NEW_ROPE.max_leverage);
+  strictEqual(events[0].data.new.max_slippage_bp, NEW_ROPE.max_slippage_bp);
   strictEqual(events[0].data.owner.toBase58(), owner.address);
 });
 
@@ -137,6 +141,18 @@ test("invalid_set_limits_rope_aborts with InvalidLimitArgs", async () => {
   const { owner } = fixture;
 
   let sig = null;
+  await rejects(async () => {
+    try {
+      await transition(fixture, "set_limits", { rope: { ...NEW_ROPE, max_slippage_bp: 501 } }, owner);
+    } catch (err) {
+      sig = err.sig;
+      throw err;
+    }
+  });
+  expectAbort(sig, "InvalidLimitArgs");
+
+  // Both remaining bounds stay covered: leverage 0 and slippage > 500 are
+  // distinct `InvalidLimitArgs` branches in validate_rope.
   await rejects(async () => {
     try {
       await transition(fixture, "set_limits", { rope: { ...NEW_ROPE, max_leverage: 0 } }, owner);
@@ -156,7 +172,15 @@ test("non_owner_set_limits_aborts with OwnerOnly", async () => {
   let sig = null;
   await rejects(async () => {
     try {
-      const rec = await ownerIx(fixture, "set_limits", { rope: NEW_ROPE }, stranger, policyPda(owner.address));
+      // Invalid rope on purpose: the S-6 guard runs FIRST, so OwnerOnly wins
+      // over the InvalidLimitArgs the args would otherwise raise.
+      const rec = await ownerIx(
+        fixture,
+        "set_limits",
+        { rope: { ...NEW_ROPE, max_leverage: 0 } },
+        stranger,
+        policyPda(owner.address),
+      );
       if (!rec.ok) {
         const err = new Error(rec.errName);
         err.sig = rec.sig;

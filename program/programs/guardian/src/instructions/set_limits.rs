@@ -15,12 +15,13 @@ pub struct SetLimits<'info> {
 }
 
 pub fn set_limits(ctx: Context<SetLimits>, rope: RopeArgs) -> Result<()> {
-    validate_rope(&rope)?;
     let slot = Clock::get()?.slot;
     let mut policy = guard_owner_policy(ctx.accounts.owner.key(), &ctx.accounts.policy)?;
+    validate_rope(&rope)?;
 
     let previous = policy.snapshot();
     policy.max_leverage = rope.max_leverage;
+    policy.max_slippage_bp = rope.max_slippage_bp;
     policy.daily_loss_limit_usd_cents = rope.daily_loss_limit_usd_cents;
     policy.markets_allowlist = [Pubkey::default(); MAX_MARKETS];
     for (i, market) in rope.markets_allowlist.iter().enumerate() {

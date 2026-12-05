@@ -93,6 +93,7 @@ export function traderAccountPda(ownerAddress, traderPdaIndex = 0, subaccountInd
 // daily loss limit $500.00 in cents, auto-close off (O-3 default on-chain).
 export const DEMO_ROPE = Object.freeze({
   max_leverage: 5,
+  max_slippage_bp: 500,
   daily_loss_limit_usd_cents: 50_000,
   markets_allowlist: [SOL_PERP_MARKET],
 });

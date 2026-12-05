@@ -1,6 +1,6 @@
 use crate::error::GuardianError;
-use anchor_lang::AccountDeserialize;
 use anchor_lang::prelude::*;
+use anchor_lang::AccountDeserialize;
 
 pub const MAX_MARKETS: usize = 8;
 pub const MAX_AGENTS: usize = 8;
@@ -9,10 +9,9 @@ pub const MAX_AGENTS: usize = 8;
 pub const ROPE_TRIPWIRE_STALE_SLOTS: u64 = 30;
 pub const ROPE_TRIPWIRE_DIVERGENCE_BP: u32 = 100;
 
-/// Program defaults written at arm time for rope fields the `RopeArgs` surface does
-/// not yet carry; `set_limits` (Tasks 4+) owns widening them.
+/// Program default written at arm time for the notional caps the `RopeArgs`
+/// surface does not yet carry.
 const DEFAULT_NOTIONAL_BP: u32 = 10_000;
-const DEFAULT_SLIPPAGE_BP: u16 = 500;
 
 /// SPEC-BE §4 closed trip-state enum.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,11 +54,13 @@ pub struct LatestSnapshot {
     pub writer: SnapshotWriter,
 }
 
-/// Rope argument carried by `create_policy_and_delegate` (§3.1) and later by
-/// `set_limits` (§3.2). USD integer cents; leverage is the post-fill cap.
+/// Rope argument carried by `create_policy_and_delegate` (§3.1) and by
+/// `set_limits` (§3.2). USD integer cents; leverage is the post-fill cap;
+/// slippage bounds `order`, `reduce_only_close`, `trip_close`.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
 pub struct RopeArgs {
     pub max_leverage: u16,
+    pub max_slippage_bp: u16,
     pub daily_loss_limit_usd_cents: u64,
     pub markets_allowlist: Vec<Pubkey>,
 }
@@ -68,6 +69,7 @@ pub struct RopeArgs {
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
 pub struct PolicySnapshot {
     pub max_leverage: u16,
+    pub max_slippage_bp: u16,
     pub daily_loss_limit_usd_cents: u64,
     pub markets_allowlist: Vec<Pubkey>,
 }
@@ -76,6 +78,7 @@ impl PolicySnapshot {
     pub fn from_rope(rope: &RopeArgs) -> Self {
         Self {
             max_leverage: rope.max_leverage,
+            max_slippage_bp: rope.max_slippage_bp,
             daily_loss_limit_usd_cents: rope.daily_loss_limit_usd_cents,
             markets_allowlist: rope.markets_allowlist.clone(),
         }
@@ -158,6 +161,7 @@ impl Policy {
     pub fn snapshot(&self) -> PolicySnapshot {
         PolicySnapshot {
             max_leverage: self.max_leverage,
+            max_slippage_bp: self.max_slippage_bp,
             daily_loss_limit_usd_cents: self.daily_loss_limit_usd_cents,
             markets_allowlist: self.markets().to_vec(),
         }
@@ -187,6 +191,7 @@ pub fn validate_rope(rope: &RopeArgs) -> Result<()> {
         rope.max_leverage >= 1 && rope.max_leverage <= 20,
         GuardianError::InvalidLimitArgs
     );
+    require!(rope.max_slippage_bp <= 500, GuardianError::InvalidLimitArgs);
     require!(
         rope.daily_loss_limit_usd_cents > 0,
         GuardianError::InvalidLimitArgs
@@ -210,7 +215,7 @@ pub fn apply_rope(
     policy.daily_loss_limit_usd_cents = rope.daily_loss_limit_usd_cents;
     policy.max_notional_per_market_bp = DEFAULT_NOTIONAL_BP;
     policy.max_notional_total_bp = DEFAULT_NOTIONAL_BP;
-    policy.max_slippage_bp = DEFAULT_SLIPPAGE_BP;
+    policy.max_slippage_bp = rope.max_slippage_bp;
     policy.markets_allowlist = [Pubkey::default(); MAX_MARKETS];
     for (i, market) in rope.markets_allowlist.iter().enumerate() {
         policy.markets_allowlist[i] = *market;
