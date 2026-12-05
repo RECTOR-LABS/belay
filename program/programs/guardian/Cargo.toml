@@ -20,7 +20,7 @@ custom-heap = []
 custom-panic = []
 
 [dependencies]
-anchor-lang = "1.0.2"
+anchor-lang = "=1.0.2"
 phoenix-rise = { version = "0.17.0", default-features = false, features = ["cpi"] }
 
 [lints.rust]
