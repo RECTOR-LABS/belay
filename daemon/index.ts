@@ -24,7 +24,7 @@ import { createSnapshots } from "../db/repos/snapshots.ts";
 import { createIngest, upstashStreamClient } from "../services/ingest/pipeline.ts";
 import { createVenueAdapter } from "../services/venue/index.ts";
 import type { VenueAdapter } from "../services/venue/types.ts";
-import { startKeeper, rpcSignatureSweep, type KeeperPolicy, type TripCloser, type SignatureSweep } from "./keeper.ts";
+import { startKeeper, rpcSignatureSweep, type KeeperPolicy, type TripCloser, type PositionsSource, type SignatureSweep } from "./keeper.ts";
 import { startSubscriber, type TrackedPolicy } from "./subscriber.ts";
 import { createPythPusher } from "./pyth-pusher.ts";
 import { runLeaderElection, upstashControlClient, type ControlClient, type LeaderHandle } from "./leader.ts";
@@ -77,8 +77,10 @@ export type PusherFactory = (deps: {
 export interface DaemonTransports {
   /** Venue read/subscribe surface (mode-agnostic — §C). */
   adapter: VenueAdapter;
-  /** The trip_close submit edge (keeper-side retry policy, A9/§C). */
+  /** The trip_close submit edge (broadcast + tri-state confirm; keeper-side retry, A9/§C). */
   tripCloser: TripCloser;
+  /** Open closeable positions (venue truth, §6); Task 14 wires the live source. */
+  positions: PositionsSource;
   /** §3 stage-4 sweep; defaults to the env-configured RPC sweep. */
   sweep?: SignatureSweep;
   /** Fork Pyth pusher factory (Task 10); omitted = no pusher mounts. */
@@ -162,6 +164,7 @@ export function createDaemon(cfg: DaemonConfig, transports: DaemonTransports, op
     policies: () => loadPolicies(db, cfg.network),
     snapshots: createSnapshots(db),
     tripCloser: transports.tripCloser,
+    positions: transports.positions,
     sweep: transports.sweep ?? rpcSignatureSweep(cfg.rpcEndpoint),
     ingest,
     control,

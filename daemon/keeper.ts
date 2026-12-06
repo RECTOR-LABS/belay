@@ -5,9 +5,9 @@
 //     writer) no-ops re-runs);
 //   • trip_close evaluation on a 2 s cadence (≤ 5 s bound, §9) — fires ONLY
 //     while the policy reads armed + auto-close on + a pre-midnight baseline
-//     exists (A4) + D = B − E_now ≥ daily_loss_limit_usd; the receipt is
-//     recorded AS RECEIVED (unknown stays unknown, A8 — the keeper never
-//     fabricates) and deduped by the receipt's signature; retry is
+//     exists (A4) + D = B − E_now ≥ daily_loss_limit_usd, PER OPEN-POSITION
+//     market; the episode key holds typed state {state, signature,
+//     broadcastAt}, written the moment a broadcast resolves; retry is
 //     KEEPER-side (A9/§C — the program retries nothing);
 //   • reconcile cron (§3 stage 4): the signature sweep re-drives EVERY swept
 //     event through the ingest pipeline — not only known signatures — and
@@ -17,8 +17,8 @@
 // LeaderHandle, so tests drive the whole daemon from a SimClock. Crash
 // injection lives INSIDE the job loop (submitted via the injected
 // TripCloser): a mid-flight crash is safe because re-evaluation re-checks
-// the on-chain condition first (§9 Restart row) and then the receipt-
-// signature dedupe record (§9 delivery: dedupe key + pending queue).
+// the on-chain condition first (§9 Restart row) and then the episode key
+// (typed pending/confirmed record + anti-storm spacing; §9 delivery).
 import { VenueReadStale } from "../services/venue/types.ts";
 import type {
   AdapterNetwork,
@@ -28,7 +28,6 @@ import type {
   VenueUpdate,
 } from "../services/venue/types.ts";
 import type { IngestResult } from "../services/ingest/pipeline.ts";
-import type { Receipt } from "../shared/schemas/api.ts";
 import type { SnapshotsRepo } from "../db/repos/snapshots.ts";
 import { decodeGuardianEventLine, guardianEventPayload } from "../services/venue/guardian-events.ts";
 import type { Clock } from "./clock.ts";
@@ -38,7 +37,9 @@ export const SNAPSHOT_INTERVAL_MS = 3_600_000; // §7.2 ceiling: ≤ 1 per polic
 export const SNAPSHOT_TICK_MS = 5 * 60_000; // retry granularity under the hourly ceiling
 export const TRIP_TICK_MS = 2_000; // §9: evaluation cadence ≤ 5 s when armed
 export const RECONCILE_TICK_MS = 60_000; // §3 stage 4 cron (at-least-once tolerant)
-export const TRIP_DEDUPE_TTL_S = 300; // confirmation-lag guard, not an episode terminator
+export const TRIP_EPISODE_TTL_S = 86_400; // long TTL: crash-window coverage, NEVER an episode terminator
+export const TRIP_BROADCAST_VALIDITY_MS = 150_000; // blockhash validity window (~2–3 min): a null past it is proof of never-landing
+export const TRIP_REBROADCAST_MIN_MS = 30_000; // anti-storm spacing between re-attempts (vs the 2 s evaluation cadence)
 
 /** The policy fields the keeper needs (projected from the §4 policy entity). */
 export interface KeeperPolicy {
@@ -53,17 +54,51 @@ export interface KeeperPolicy {
 export interface TripCloseTarget {
   policyPda: string;
   owner: string;
+  /** trip_close is PER MARKET (locked shape 1). */
+  market: string;
   reason: string;
 }
+
+/** One open, closeable position as the venue reports it (truth only, §6). */
+export interface CloseablePosition {
+  market: string;
+  quantity: number;
+}
+
+/**
+ * Positions seam (locked shape 2): venue-reported truth ONLY. The daemon
+ * launcher injects the live source (Task 14); tests inject fixtures. A
+ * stale read is flagged per §6 — this seam throws VenueReadStale and the
+ * keeper refuses to act on it.
+ */
+export interface PositionsSource {
+  positions(policy: SubscriptionPolicy): Promise<CloseablePosition[]>;
+}
+
+export interface TripBroadcast {
+  signature: string;
+  slot: number;
+}
+
+/**
+ * Tri-state confirmation (locked shape 3, amended episode model): the seam
+ * owns the TxSubmitClient/getSignatureStatuses edge and the blockhash math
+ * — the keeper NEVER derives expiry from a raw null.
+ *   { landedSlot } → landed; { dropped: true } → provably never landed;
+ *   null → still inside the validity window, genuinely ambiguous.
+ */
+export type TripConfirm = { landedSlot: number } | { dropped: true } | null;
 
 export interface TripCloser {
   /**
    * ONE trip_close attempt per evaluation tick (A9: venue-packet bound +
-  * exactly ONE attempt; if this throws, the keeper retries on its NEXT
-  * tick — never inside the call). The returned receipt keeps its §8.2
-  * outcome verbatim; unknown stays unknown until Task 10's S-4 auth.
+   * exactly ONE attempt; if this throws, the keeper retries on its NEXT
+   * tick — never inside the call). Returns WITHOUT confirming: the
+   * broadcast→confirm gap is covered by the episode key.
    */
-  tripClose(target: TripCloseTarget): Promise<Receipt>;
+  broadcastTripClose(target: TripCloseTarget): Promise<TripBroadcast>;
+  /** Tri-state confirmation of one broadcast signature (see TripConfirm). */
+  confirmTripClose(signature: string, budgetMs?: number): Promise<TripConfirm>;
 }
 
 export interface SweepEntry {
@@ -83,6 +118,8 @@ export interface KeeperDeps {
   policies(): Promise<KeeperPolicy[]>;
   snapshots: Pick<SnapshotsRepo, "insert" | "latestPreMidnight">;
   tripCloser: TripCloser;
+  /** Open closeable positions (venue truth, §6); the episode terminator. */
+  positions: PositionsSource;
   sweep: SignatureSweep;
   ingest: {
     process(
@@ -105,9 +142,32 @@ export interface KeeperHandle {
   stop(): Promise<void>;
 }
 
-/** Dedupe key for one trip_close episode (§9 delivery: dedupe key). */
-export function tripDedupeKey(network: string, policyPda: string): string {
-  return `belay:${network}:trip_close:${policyPda}`;
+/** Episode key for one (policy, market) trip_close (§9 delivery: dedupe key). */
+export function tripDedupeKey(network: string, policyPda: string, market: string): string {
+  return `belay:${network}:trip_close:${policyPda}:${market}`;
+}
+
+/** Typed episode state stored under the episode key (amended model). */
+export interface EpisodeRecord {
+  state: "pending" | "confirmed";
+  signature: string;
+  broadcastAt: number;
+}
+
+function parseEpisode(raw: string): EpisodeRecord | null {
+  try {
+    const parsed = JSON.parse(raw) as EpisodeRecord;
+    if (
+      (parsed.state === "pending" || parsed.state === "confirmed") &&
+      typeof parsed.signature === "string" &&
+      typeof parsed.broadcastAt === "number"
+    ) {
+      return parsed;
+    }
+  } catch {
+    // fall through: an unreadable record is treated as absent below
+  }
+  return null;
 }
 
 export function subscriptionFor(policy: KeeperPolicy, pdaIndex = 0): SubscriptionPolicy {
@@ -191,10 +251,82 @@ export function startKeeper(deps: KeeperDeps): KeeperHandle {
   }
 
   // --- trip_close evaluation (≤ 5 s when armed) -----------------------------
+  // Episode model (amended, controller ruling): the episode key holds TYPED
+  // state {state, signature, broadcastAt}, written THE MOMENT a broadcast
+  // resolves (covers the broadcast→confirm crash window, 24 h TTL). An
+  // episode TERMINATES only when the POSITION ceases in PositionsSource —
+  // NEVER trip_state (§3.13: trip_close leaves it alone), NEVER armed.
+  async function broadcastEpisode(
+    policy: KeeperPolicy,
+    market: string,
+    key: string,
+  ): Promise<void> {
+    let b: TripBroadcast;
+    try {
+      b = await deps.tripCloser.broadcastTripClose({
+        policyPda: policy.policyPda,
+        owner: policy.ownerWallet,
+        market,
+        reason: "daily_loss_limit",
+      });
+    } catch (err) {
+      // Infra-class failure (or a crash between broadcast-resolve and the
+      // record): surface, then the next tick re-evaluates (A9 — ONE attempt
+      // per tick, never a retry inside the call).
+      deps.onError?.("trip_close", err);
+      return;
+    }
+    // Written the moment the broadcast resolves: after a crash here the key
+    // is absent, so the restart broadcasts exactly once more — no storm.
+    const record: EpisodeRecord = {
+      state: "pending",
+      signature: b.signature,
+      broadcastAt: deps.clock.now(),
+    };
+    await deps.control.set(key, JSON.stringify(record), { ttlSeconds: TRIP_EPISODE_TTL_S });
+  }
+
+  /** The POSITION ceasing releases the episode key (§3.13, amended model). */
+  async function releaseEpisode(key: string): Promise<void> {
+    const raw = await deps.control.get(key);
+    if (raw !== null) await deps.control.releaseIfOwner(key, raw);
+  }
+
+  async function runEpisode(policy: KeeperPolicy, market: string): Promise<void> {
+    const key = tripDedupeKey(deps.network, policy.policyPda, market);
+    const now = deps.clock.now();
+    const record = parseEpisode((await deps.control.get(key)) ?? "");
+    if (record === null) {
+      await broadcastEpisode(policy, market, key); // key absent → broadcast ONCE, record
+      return;
+    }
+    if (record.state === "pending") {
+      const verdict = await deps.tripCloser.confirmTripClose(record.signature);
+      if (verdict !== null && "landedSlot" in verdict) {
+        // Landed: persist the confirm transition so later ticks don't
+        // re-query statuses; broadcastAt keeps the ORIGINAL broadcast time.
+        await deps.control.set(
+          key,
+          JSON.stringify({ ...record, state: "confirmed" } satisfies EpisodeRecord),
+          { ttlSeconds: TRIP_EPISODE_TTL_S },
+        );
+      } else if (verdict === null && now - record.broadcastAt < TRIP_BROADCAST_VALIDITY_MS) {
+        return; // inside the validity window: genuinely ambiguous — NEVER re-broadcast on a guess
+      }
+      // { dropped }, a null PAST the validity window (proof of
+      // never-landing), or a landing with the position still open
+      // (partial/refused close, §9 keeper-side retry): re-attempt, spaced.
+    }
+    // Anti-storm: re-broadcasts (confirmed-but-open or dropped) wait out the
+    // spacing so a halted market can't produce a tx every 2 s tick.
+    if (now - record.broadcastAt < TRIP_REBROADCAST_MIN_MS) return;
+    await broadcastEpisode(policy, market, key); // fresh signature OVERWRITES the key
+  }
+
   async function tripBody(): Promise<void> {
     for (const policy of await deps.policies()) {
-      // On-chain condition, re-checked EVERY tick (§9 Restart: "a mid-flight
-      // trip_close is safe to re-evaluate (on-chain condition re-checked)").
+      // Condition gate per tick, unchanged (§9 Restart: the on-chain
+      // condition is re-checked EVERY tick).
       if (policy.tripState !== "armed" || !policy.autoCloseEnabled) continue;
       const baseline = await deps.snapshots.latestPreMidnight(
         policy.policyPda,
@@ -212,22 +344,23 @@ export function startKeeper(deps: KeeperDeps): KeeperHandle {
       if (view.freshness === "stale") continue;
       const lossUsdCents = baseline.equityUsdCents - view.equityUsdCents;
       if (lossUsdCents < policy.dailyLossLimitUsd) continue;
-      const dedupeKey = tripDedupeKey(deps.network, policy.policyPda);
-      if ((await deps.control.get(dedupeKey)) !== null) continue; // receipt signature on record
+      // Work loop iterates OPEN-POSITION markets (venue truth, §6): a stale
+      // positions read is a refusal to act — every market of the policy skips.
+      let positions: CloseablePosition[];
       try {
-        const receipt = await deps.tripCloser.tripClose({
-          policyPda: policy.policyPda,
-          owner: policy.ownerWallet,
-          reason: "daily_loss_limit",
-        });
-        // Dedupe by the receipt's signature (§9 delivery semantics). The
-        // outcome is stored AS RECEIVED — unknown stays unknown (A8); a
-        // throw skips the write so the next tick retries keeper-side (A9).
-        await deps.control.set(dedupeKey, receipt.signature, { ttlSeconds: TRIP_DEDUPE_TTL_S });
+        positions = await deps.positions.positions(subscriptionFor(policy, pdaIndex));
       } catch (err) {
-        // Infra-class failure (or an abort between submit and confirmation):
-        // surface for observability, then the next tick re-evaluates (A9).
-        deps.onError?.("trip_close", err);
+        if (err instanceof VenueReadStale) continue;
+        throw err;
+      }
+      const openMarkets = new Set(positions.map((p) => p.market));
+      for (const market of policy.markets) {
+        const key = tripDedupeKey(deps.network, policy.policyPda, market);
+        if (!openMarkets.has(market)) {
+          await releaseEpisode(key); // position gone → the episode terminates
+          continue;
+        }
+        await runEpisode(policy, market);
       }
     }
   }
@@ -238,7 +371,8 @@ export function startKeeper(deps: KeeperDeps): KeeperHandle {
       let entries;
       try {
         entries = await deps.sweep.signatures(subscriptionFor(policy, pdaIndex));
-      } catch {
+      } catch (err) {
+        deps.onError?.("reconcile", err);
         continue; // sweep is at-least-once; the next cron pass retries
       }
       for (const entry of entries) {

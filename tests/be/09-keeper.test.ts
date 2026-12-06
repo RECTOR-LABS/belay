@@ -2,11 +2,13 @@
 // subscriber (SPEC-BE §9 durability/scheduling/restart rows, §3 stage 7).
 // Hourly snapshot floor (writer=keeper, ≤ 1 snapshot per policy per hour,
 // §7.2 ceiling, Task 3 dedupe discipline), trip_close evaluation ≤ 5 s when
-// armed with the receipt discipline (A8: unknown stays unknown, the keeper
-// never fabricates; A9/§C: retry is keeper-side), the §10 kill -9
-// mid-trip_close safety (chain-truth re-check on restart + dedupe by the
-// receipt's signature), leader election (two instances → one runs the jobs)
-// and the subscriber's cursor resume after restart (§9 Restart row).
+// armed with the AMENDED episode model (typed per-market episode key
+// written at broadcast-resolve; tri-state confirm owned by the seam; the
+// episode terminates only when the POSITION ceases; anti-storm spacing;
+// pending bounded by the blockhash validity window, never the TTL), the
+// crash windows (broadcast→record, record→confirm), per-market
+// independence, leader election (two instances → one runs the jobs) and
+// the subscriber's cursor resume after restart (§9 Restart row).
 // HERMETIC: PGlite + real migrations + the mem stream/control seams + a
 // SimClock + crash injection inside the job loop — no live process, no fork
 // contact, no credentials, no real sockets (controller wall).
@@ -23,14 +25,29 @@ import { createSnapshots, type SnapshotsRepo } from "../../db/repos/snapshots.ts
 import { createIngest } from "../../services/ingest/pipeline.ts";
 import { decodeGuardianEventLine, guardianEventPayload } from "../../services/venue/guardian-events.ts";
 import { memStream } from "./helpers/mem-stream.ts";
-import { memControl } from "./helpers/mem-control.ts";
+import { memControl, type MemControl } from "./helpers/mem-control.ts";
 import { simClock, type Clock } from "../../daemon/clock.ts";
 import { runLeaderElection, type ControlClient, type LeaderHandle } from "../../daemon/leader.ts";
-import { RECONCILE_TICK_MS, startKeeper, tripDedupeKey, type KeeperPolicy, type SweepEntry, type TripCloser } from "../../daemon/keeper.ts";
+import {
+  RECONCILE_TICK_MS,
+  TRIP_BROADCAST_VALIDITY_MS,
+  TRIP_REBROADCAST_MIN_MS,
+  startKeeper,
+  tripDedupeKey,
+  type CloseablePosition,
+  type EpisodeRecord,
+  type KeeperPolicy,
+  type PositionsSource,
+  type SweepEntry,
+  type TripBroadcast,
+  type TripCloser,
+  type TripConfirm,
+  type TripCloseTarget,
+} from "../../daemon/keeper.ts";
 import { createDaemon, daemonConfigFromEnv } from "../../daemon/index.ts";
 import { startSubscriber, type TrackedPolicy } from "../../daemon/subscriber.ts";
+import { VenueReadStale } from "../../services/venue/types.ts";
 import type { MarginView, SubscriptionPolicy, VenueAdapter, VenueSnapshot, VenueUpdate } from "../../services/venue/types.ts";
-import type { Receipt } from "../../shared/schemas/api.ts";
 import { LedgerKind } from "../../shared/schemas/enums.ts";
 import type { Db } from "../../db/repos/ledger.ts";
 
@@ -176,50 +193,89 @@ function fakeAdapter(
   return adapter;
 }
 
-// §8.2 receipt stub: the submit edge reports outcome unknown until the CPI
-// return data is authenticated (A8) — the keeper must record it AS RECEIVED.
-function tripReceipt(n: number): Receipt {
-  return {
-    signature: `TripCloseSig${n}111111111111111111111111111111111111`,
-    policyPda: POLICY,
-    kind: "trip_close",
-    outcome: "unknown",
-    refusalReason: null,
-    slot: 900 + n,
-    landedSlot: null,
-    asOf: { slot: 900 + n, at: new Date(NOW).toISOString() },
-    network: "mainnet-fork",
-    checks: [],
-  };
-}
-
-// Submit-client spy with crash injection INSIDE the job loop: flipChain runs
-// when the tx lands on chain; crashBeforeReturn models kill -9 between
-// submit and confirmation (the receipt never reaches the keeper).
+// Broadcast/confirm spy with crash injection INSIDE the job loop (locked
+// shape 3 + test corrections): broadcastTripClose resolves WITHOUT
+// confirming; failAfterBroadcast models kill -9 between broadcast-resolve
+// and the episode record; failMarkets models a per-market broadcast failure.
+// confirmTripClose is tri-state (default: landed) — the seam owns the
+// blockhash truth; the keeper never does blockhash math from a raw null.
 function tripCloserSpy(): TripCloser & {
-  sent: Receipt[];
-  crashBeforeReturn: boolean;
-  flipChain: ((receipt: Receipt) => void) | null;
+  sent: { target: TripCloseTarget; signature: string; slot: number }[];
+  confirmCalls: string[];
+  failAfterBroadcast: boolean;
+  failMarkets: Set<string>;
+  confirmVerdicts: Map<string, TripConfirm>;
+  /** When true, signatures without an EXPLICIT verdict stay null (pending). */
+  freezePending: boolean;
 } {
-  const spy: TripCloser & {
-    sent: Receipt[];
-    crashBeforeReturn: boolean;
-    flipChain: ((receipt: Receipt) => void) | null;
-  } = {
-    sent: [],
-    crashBeforeReturn: false,
-    flipChain: null,
-    async tripClose(_target): Promise<Receipt> {
-      const receipt = tripReceipt(this.sent.length + 1);
-      this.sent.push(receipt);
-      this.flipChain?.(receipt);
-      if (this.crashBeforeReturn) {
-        throw new Error("simulated kill -9 between submit and confirmation");
+  const spy = {
+    sent: [] as { target: TripCloseTarget; signature: string; slot: number }[],
+    confirmCalls: [] as string[],
+    failAfterBroadcast: false,
+    failMarkets: new Set<string>(),
+    confirmVerdicts: new Map<string, TripConfirm>(),
+    freezePending: false,
+    async broadcastTripClose(target: TripCloseTarget): Promise<TripBroadcast> {
+      if (spy.failMarkets.has(target.market)) {
+        throw new Error(`simulated broadcast failure for ${target.market}`);
       }
-      return receipt;
+      const attempt = {
+        target,
+        signature: `TripCloseSig${spy.sent.length + 1}${"1".repeat(38)}`,
+        slot: 900 + spy.sent.length + 1,
+      };
+      spy.sent.push(attempt);
+      if (spy.failAfterBroadcast) {
+        throw new Error("simulated kill -9 between broadcast-resolve and record");
+      }
+      return { signature: attempt.signature, slot: attempt.slot };
+    },
+    async confirmTripClose(signature: string): Promise<TripConfirm> {
+      spy.confirmCalls.push(signature);
+      // Tri-state: an EXPLICIT null verdict (Map contains the key) must stay
+      // null — `??` would wrongly substitute the landed default.
+      return spy.confirmVerdicts.has(signature)
+        ? (spy.confirmVerdicts.get(signature) as TripConfirm)
+        : spy.freezePending
+          ? null
+          : { landedSlot: 901 };
     },
   };
   return spy;
+}
+
+// PositionsSource fixture (locked shape 2): venue-reported truth only; the
+// `stale` flag throws VenueReadStale — the keeper must refuse to act (§6).
+function positionsFixture(initial: string[] = []): PositionsSource & {
+  open: string[];
+  stale: boolean;
+  calls: number;
+} {
+  const src = {
+    open: [...initial],
+    stale: false,
+    calls: 0,
+    async positions(): Promise<CloseablePosition[]> {
+      src.calls += 1;
+      if (src.stale) throw new VenueReadStale("stale positions read");
+      return src.open.map((m) => ({ market: m, quantity: 1 }));
+    },
+  };
+  return src;
+}
+
+function noopPositions(): PositionsSource {
+  return { positions: async (): Promise<CloseablePosition[]> => [] };
+}
+
+/** Typed episode record under one (policy, market) key (or null). */
+async function episodeOf(
+  control: MemControl,
+  market: string,
+  policyPda = POLICY,
+): Promise<EpisodeRecord | null> {
+  const raw = await control.get(tripDedupeKey(NETWORK, policyPda, market));
+  return raw === null ? null : (JSON.parse(raw) as EpisodeRecord);
 }
 
 function noopSweep() {
@@ -274,6 +330,7 @@ test("hourly_snapshot_written_with_keeper_writer", async () => {
     policies: async () => [keeperPolicy()],
     snapshots,
     tripCloser: tripCloserSpy(),
+    positions: noopPositions(),
     sweep: noopSweep(),
     ingest: noopIngest(),
     control,
@@ -323,6 +380,7 @@ test("trip_close_evaluated_within_5s_when_armed", async () => {
   // Baseline 10_000_00; live equity 9_900_00 → D = 100_00 < limit 500_00.
   const adapter = fakeAdapter({ equityUsdCents: 9_900_00 });
   const spy = tripCloserSpy();
+  const positions = positionsFixture(["SOL-PERP"]);
   const leader = runLeaderElection({ control, key: LEASE_KEY, identity: "A", clock });
   const keeper = startKeeper({
     adapter,
@@ -334,6 +392,7 @@ test("trip_close_evaluated_within_5s_when_armed", async () => {
     ],
     snapshots,
     tripCloser: spy,
+    positions,
     sweep: noopSweep(),
     ingest: noopIngest(),
     control,
@@ -350,15 +409,25 @@ test("trip_close_evaluated_within_5s_when_armed", async () => {
   adapter.setEquity(9_000_00);
   await clock.advance(2_000); // the 2 s evaluation cadence lands well inside 5 s
   await waitUntil(() => spy.sent.length === 1, "trip_close sent");
-  assert.equal(spy.sent[0].policyPda, POLICY);
-  assert.equal(spy.sent[0].outcome, "unknown"); // A8: recorded AS RECEIVED
+  // Per-market target (locked shape 1) + the condition gate fields.
+  assert.equal(spy.sent[0].target.policyPda, POLICY);
+  assert.equal(spy.sent[0].target.market, "SOL-PERP");
+  assert.equal(spy.sent[0].target.reason, "daily_loss_limit");
 
-  // Dedupe by the receipt's signature: later ticks re-send nothing, and the
-  // only policy that fired is the armed + auto-close one.
+  // The episode key is TYPED state, written the moment the broadcast
+  // resolved: pending → confirmed once the tri-state confirm reports the
+  // landing; later ticks inside the anti-storm spacing re-send nothing.
   await clock.advance(6_000);
   await settle();
   assert.equal(spy.sent.length, 1);
-  assert.equal(control.store(tripDedupeKey(NETWORK, POLICY)), spy.sent[0].signature);
+  const rec = await episodeOf(control, "SOL-PERP");
+  assert.equal(rec?.state, "confirmed");
+  assert.equal(rec?.signature, spy.sent[0].signature);
+  // Only the armed + auto-close policy fired; the negatives never even
+  // reached the positions seam.
+  assert.equal(await episodeOf(control, "SOL-PERP", POLICY_B), null);
+  assert.equal(await episodeOf(control, "SOL-PERP", POLICY_C), null);
+  assert.ok(positions.calls >= 1);
 
   await keeper.stop();
   await leader.stop();
@@ -381,6 +450,7 @@ test("leader_election_single_worker", async () => {
       policies: async () => [keeperPolicy()],
       snapshots,
       tripCloser: tripCloserSpy(),
+      positions: noopPositions(),
       sweep: noopSweep(),
       ingest: noopIngest(),
       control,
@@ -406,18 +476,22 @@ test("leader_election_single_worker", async () => {
   await leaderB.stop();
 });
 
-test("crash_mid_trip_close_is_safe", async () => {
-  const { db, clock, control, snapshots } = await keeperSetup();
+// Crash injection lives INSIDE the job loop via the injected TripCloser /
+// PositionsSource fixtures — NO killed-flip fixture (the program never
+// flips trip_state in trip_close; §3.13). The episode TERMINATES only when
+// the position ceases in PositionsSource.
+test("crash_between_broadcast_and_record_rebroadcasts_once_after_restart", async () => {
+  const { clock, control, snapshots } = await keeperSetup();
   await seedBaseline(snapshots);
-  const policies: KeeperPolicy[] = [keeperPolicy({ autoCloseEnabled: true })];
   const adapter = fakeAdapter({ equityUsdCents: 9_000_00 }); // D ≥ limit
   const spy = tripCloserSpy();
   const errors: unknown[] = [];
   const depsFields = {
     adapter,
-    policies: async () => policies,
+    policies: async () => [keeperPolicy({ autoCloseEnabled: true })],
     snapshots,
     tripCloser: spy,
+    positions: positionsFixture(["SOL-PERP"]),
     sweep: noopSweep(),
     ingest: noopIngest(),
     control,
@@ -436,62 +510,311 @@ test("crash_mid_trip_close_is_safe", async () => {
     };
   };
 
-  // Phase 1 — kill -9 between submit and confirmation (Review Focus #2):
-  // the tx LANDS (chain flips to killed) but the receipt never reaches the
-  // keeper, so no dedupe record was written. Restart must re-evaluate via
-  // the on-chain condition and land exactly ONE close.
-  spy.crashBeforeReturn = true;
-  spy.flipChain = () => {
-    policies[0].tripState = "killed";
-  };
+  // kill -9 between broadcast-resolve and the episode record: the broadcast
+  // went out, the key never landed, the crash surfaced to the loop.
+  spy.failAfterBroadcast = true;
   const instance1 = startKeeperInstance("k1");
   await clock.advance(0); // settle the lease decision before job ticks gate on it
   await settle();
   await clock.advance(2_000);
-  await waitUntil(() => spy.sent.length === 1, "first send");
+  await waitUntil(() => spy.sent.length === 1, "first broadcast");
   assert.ok(errors.length >= 1, "the injected crash surfaced to the loop");
+  assert.equal(await episodeOf(control, "SOL-PERP"), null, "no record before the crash");
   await instance1.stopAll(); // process death: in-memory state discarded
 
+  // Restart: the key is absent → exactly ONE broadcast (never a storm).
+  spy.failAfterBroadcast = false;
   const instance2 = startKeeperInstance("k2");
   await clock.advance(0);
   await settle();
-  await clock.advance(30_000); // many re-evaluation ticks after restart
+  await clock.advance(4_000); // two re-evaluation ticks after restart
   await settle();
-  assert.equal(spy.sent.length, 1, "chain-truth re-check forbids a second send");
+  assert.equal(spy.sent.length, 2, "exactly one re-broadcast after restart");
+  const rec = await episodeOf(control, "SOL-PERP");
+  spy.confirmVerdicts.set(spy.sent[1].signature, null); // freeze the episode pending
+  assert.equal(rec?.signature, spy.sent[1].signature);
   await instance2.stopAll();
+});
 
-  // Phase 2 — dedupe by the receipt's signature: the tx is broadcast but the
-  // chain mirror still reads armed (confirmation lag). A fresh keeper must
-  // not re-send while the episode's receipt signature is on record.
-  spy.crashBeforeReturn = false;
-  spy.flipChain = null;
-  policies[0].tripState = "armed";
-  const instance3 = startKeeperInstance("k3");
+test("pending_episode_never_rebroadcasts_on_a_guess", async () => {
+  // Record→confirm crash (amended model): the episode key holds the pending
+  // record, the confirm is genuinely ambiguous (null) INSIDE the blockhash
+  // validity window — the keeper must NOT re-broadcast on a guess, across
+  // many ticks. (Replaces the post-TTL retry pin: pending is bounded by the
+  // validity-window check, NEVER the 24 h TTL.)
+  const { clock, control, snapshots } = await keeperSetup();
+  await seedBaseline(snapshots);
+  const adapter = fakeAdapter({ equityUsdCents: 9_000_00 });
+  const spy = tripCloserSpy();
+  const leader = runLeaderElection({ control, key: LEASE_KEY, identity: "p1", clock });
+  const keeper = startKeeper({
+    adapter,
+    policies: async () => [keeperPolicy({ autoCloseEnabled: true })],
+    snapshots,
+    tripCloser: spy,
+    positions: positionsFixture(["SOL-PERP"]),
+    sweep: noopSweep(),
+    ingest: noopIngest(),
+    control,
+    leader,
+    clock,
+    network: NETWORK,
+  });
   await clock.advance(0);
   await settle();
   await clock.advance(2_000);
-  await waitUntil(() => spy.sent.length === 2, "new-episode send");
-  await instance3.stopAll();
+  await waitUntil(() => spy.sent.length === 1, "broadcast");
+  await settle(); // the episode record lands in the same tick body
+  assert.equal((await episodeOf(control, "SOL-PERP"))?.state, "pending");
 
-  const instance4 = startKeeperInstance("k4");
+  // Ambiguous confirmation inside the validity window: many ticks, zero
+  // re-broadcasts.
+  spy.confirmVerdicts.set(spy.sent[0].signature, null);
+  await clock.advance(TRIP_BROADCAST_VALIDITY_MS - 4_000); // just short of the window
+  await settle();
+  assert.equal(spy.sent.length, 1, "no re-broadcast while genuinely ambiguous");
+  assert.equal(spy.confirmCalls.length >= 1, true, "the keeper kept confirming");
+  await keeper.stop();
+  await leader.stop();
+});
+
+test("dropped_tx_rebroadcasts_fresh_after_validity_window", async () => {
+  // No stranding on dropped txs: {dropped} (or a null PAST the validity
+  // window — proof of never-landing) re-broadcasts a FRESH signature that
+  // overwrites the pending key.
+  const { clock, control, snapshots } = await keeperSetup();
+  await seedBaseline(snapshots);
+  const adapter = fakeAdapter({ equityUsdCents: 9_000_00 });
+  const spy = tripCloserSpy();
+  const leader = runLeaderElection({ control, key: LEASE_KEY, identity: "d1", clock });
+  const keeper = startKeeper({
+    adapter,
+    policies: async () => [keeperPolicy({ autoCloseEnabled: true })],
+    snapshots,
+    tripCloser: spy,
+    positions: positionsFixture(["SOL-PERP"]),
+    sweep: noopSweep(),
+    ingest: noopIngest(),
+    control,
+    leader,
+    clock,
+    network: NETWORK,
+  });
   await clock.advance(0);
   await settle();
-  await clock.advance(30_000); // many ticks inside the dedupe TTL
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 1, "first broadcast");
+  const firstSig = spy.sent[0].signature;
+
+  // Explicit drop: the re-attempt waits out the anti-storm spacing, then
+  // overwrites the key with the fresh pending signature. freezePending
+  // keeps the FRESH signature genuinely ambiguous (null) so no later tick
+  // confirms it between the re-broadcast and the pins below.
+  spy.confirmVerdicts.set(firstSig, { dropped: true });
+  spy.freezePending = true;
+  await clock.advance(TRIP_REBROADCAST_MIN_MS); // spacing elapsed
   await settle();
-  assert.equal(spy.sent.length, 2, "receipt-signature dedupe holds across restart");
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 2, "re-broadcast after drop");
+  await settle(); // the fresh record lands in the same tick body
+  assert.notEqual(spy.sent[1].signature, firstSig, "fresh signature overwrites the key");
+  const rec = await episodeOf(control, "SOL-PERP");
+  assert.equal(rec?.state, "pending");
+  assert.equal(rec?.signature, spy.sent[1].signature);
 
-  // The dedupe record is the lag guard, not an episode terminator: once the
-  // TTL expires, an episode whose tx never confirmed is retried keeper-side
-  // (A9/§C — the program retries nothing).
-  await clock.advance(6 * 60_000);
-  await waitUntil(() => spy.sent.length === 3, "post-TTL keeper retry");
-  await instance4.stopAll();
+  // A null PAST the blockhash validity window is PROOF of never-landing:
+  // the same re-broadcast path fires (bounded minutes, never the 24 h TTL).
+  await clock.advance(TRIP_BROADCAST_VALIDITY_MS); // null well past the window
+  await settle();
+  await clock.advance(TRIP_REBROADCAST_MIN_MS); // spacing elapsed for sig #2
+  await settle();
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 3, "re-broadcast after expiry");
+  spy.confirmVerdicts.set(spy.sent[2].signature, null);
+  assert.equal((await episodeOf(control, "SOL-PERP"))?.signature, spy.sent[2].signature);
+  await keeper.stop();
+  await leader.stop();
+});
 
-  // No half-sent transaction: every send is a whole receipt, never torn.
-  for (const receipt of spy.sent) {
-    assert.ok(receipt.signature.length > 0);
-    assert.equal(receipt.outcome, "unknown");
-  }
+test("confirmed_but_open_retries_rate_limited", async () => {
+  // No stranding on partial/refused closes: confirmed + position STILL
+  // open → keeper-side re-attempt (§9), spaced ≥ TRIP_REBROADCAST_MIN_MS —
+  // a halted market must NOT produce a tx every 2 s tick (anti-storm).
+  const { clock, control, snapshots } = await keeperSetup();
+  await seedBaseline(snapshots);
+  const adapter = fakeAdapter({ equityUsdCents: 9_000_00 });
+  const spy = tripCloserSpy();
+  const positions = positionsFixture(["SOL-PERP"]); // the close never clears it
+  const leader = runLeaderElection({ control, key: LEASE_KEY, identity: "r1", clock });
+  const keeper = startKeeper({
+    adapter,
+    policies: async () => [keeperPolicy({ autoCloseEnabled: true })],
+    snapshots,
+    tripCloser: spy,
+    positions,
+    sweep: noopSweep(),
+    ingest: noopIngest(),
+    control,
+    leader,
+    clock,
+    network: NETWORK,
+  });
+  await clock.advance(0);
+  await settle();
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 1, "broadcast");
+  // The confirm transition lands on the NEXT tick (one attempt per tick):
+  // let it settle before pinning the confirmed state.
+  await clock.advance(2_000);
+  await settle();
+  assert.equal((await episodeOf(control, "SOL-PERP"))?.state, "confirmed");
+
+  // Thirteen 2 s ticks INSIDE the spacing window (26 s < 30 s): ZERO
+  // re-broadcasts.
+  await clock.advance(13 * 2_000);
+  await settle();
+  assert.equal(spy.sent.length, 1, "no 2 s tx storm");
+
+  // Past the spacing: exactly ONE re-attempt per episode, not one per tick.
+  // #1 broadcast at t=2000; the first tick with ≥30 s spacing is t=32000.
+  await clock.advance(TRIP_REBROADCAST_MIN_MS); // t→60000: only t=32000 re-fires
+  await settle();
+  assert.equal(spy.sent.length, 2, "rate-limited re-attempt fired once");
+  // Ticks t=34000…60000 (inside the re-armed spacing from #2 at 32000)
+  // produce NOTHING; the next legitimate re-attempt fires only at t=62000.
+  await clock.advance(2_000); // t→62000: the next 30 s boundary
+  await settle();
+  assert.equal(spy.sent.length, 3, "next re-attempt only at the next boundary");
+  await keeper.stop();
+  await leader.stop();
+});
+
+test("episode_terminates_only_when_position_ceases", async () => {
+  // The episode key is released when the POSITION ceases in PositionsSource
+  // — NEVER on trip_state (§3.13: trip_close leaves it alone; the fixture
+  // policy stays armed throughout). No day-scale stale-key suppression:
+  // after release, a re-opened position fires a fresh episode immediately.
+  const { clock, control, snapshots } = await keeperSetup();
+  await seedBaseline(snapshots);
+  const adapter = fakeAdapter({ equityUsdCents: 9_000_00 });
+  const spy = tripCloserSpy();
+  const positions = positionsFixture(["SOL-PERP"]);
+  const policies: KeeperPolicy[] = [keeperPolicy({ autoCloseEnabled: true })];
+  const leader = runLeaderElection({ control, key: LEASE_KEY, identity: "t1", clock });
+  const keeper = startKeeper({
+    adapter,
+    policies: async () => policies,
+    snapshots,
+    tripCloser: spy,
+    positions,
+    sweep: noopSweep(),
+    ingest: noopIngest(),
+    control,
+    leader,
+    clock,
+    network: NETWORK,
+  });
+  await clock.advance(0);
+  await settle();
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 1, "broadcast");
+
+  // Position gone → key released on the next tick; trip_state untouched.
+  positions.open = [];
+  await clock.advance(2_000);
+  await waitUntil(async () => (await episodeOf(control, "SOL-PERP")) === null, "key released");
+  assert.equal(spy.sent.length, 1, "no tx after the position ceased");
+  assert.equal(policies[0].tripState, "armed", "trip_close never flips trip_state");
+
+  // Position re-opens → a fresh episode fires within one tick (no 24 h
+  // stale-key suppression).
+  positions.open = ["SOL-PERP"];
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 2, "fresh episode after release");
+  assert.equal((await episodeOf(control, "SOL-PERP"))?.signature, spy.sent[1].signature);
+  await keeper.stop();
+  await leader.stop();
+});
+
+test("per_market_episodes_are_independent", async () => {
+  // Per-market keys (locked shape 1): two markets → two episode keys, and
+  // one market's broadcast failure never blocks the other's episode.
+  const { clock, control, snapshots } = await keeperSetup();
+  await seedBaseline(snapshots);
+  const adapter = fakeAdapter({ equityUsdCents: 9_000_00 });
+  const spy = tripCloserSpy();
+  spy.failMarkets.add("SOL-PERP"); // market A refuses to broadcast
+  const positions = positionsFixture(["SOL-PERP", "BTC-PERP"]);
+  const leader = runLeaderElection({ control, key: LEASE_KEY, identity: "m1", clock });
+  const keeper = startKeeper({
+    adapter,
+    policies: async () => [
+      keeperPolicy({ autoCloseEnabled: true, markets: ["SOL-PERP", "BTC-PERP"] }),
+    ],
+    snapshots,
+    tripCloser: spy,
+    positions,
+    sweep: noopSweep(),
+    ingest: noopIngest(),
+    control,
+    leader,
+    clock,
+    network: NETWORK,
+  });
+  await clock.advance(0);
+  await settle();
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 1, "BTC broadcast despite SOL failure");
+  assert.equal(spy.sent[0].target.market, "BTC-PERP");
+  assert.equal((await episodeOf(control, "BTC-PERP"))?.state, "pending");
+  assert.equal(await episodeOf(control, "SOL-PERP"), null, "SOL key absent, BTC unaffected");
+
+  // The failed market recovers on a later tick without disturbing BTC's
+  // episode: two keys, two distinct signatures.
+  spy.failMarkets.delete("SOL-PERP");
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 2, "SOL broadcast after recovery");
+  assert.equal(spy.sent[1].target.market, "SOL-PERP");
+  assert.equal((await episodeOf(control, "BTC-PERP"))?.signature, spy.sent[0].signature);
+  assert.equal((await episodeOf(control, "SOL-PERP"))?.signature, spy.sent[1].signature);
+  await keeper.stop();
+  await leader.stop();
+});
+
+test("stale_positions_read_refuses_to_act", async () => {
+  // §6 stale-read discipline on the positions seam: a flagged read means
+  // the keeper refuses to act for EVERY market of the policy — no
+  // broadcast, no key, no release of an existing episode.
+  const { clock, control, snapshots } = await keeperSetup();
+  await seedBaseline(snapshots);
+  const adapter = fakeAdapter({ equityUsdCents: 9_000_00 });
+  const spy = tripCloserSpy();
+  const positions = positionsFixture(["SOL-PERP"]);
+  const leader = runLeaderElection({ control, key: LEASE_KEY, identity: "s1", clock });
+  const keeper = startKeeper({
+    adapter,
+    policies: async () => [keeperPolicy({ autoCloseEnabled: true })],
+    snapshots,
+    tripCloser: spy,
+    positions,
+    sweep: noopSweep(),
+    ingest: noopIngest(),
+    control,
+    leader,
+    clock,
+    network: NETWORK,
+  });
+  await clock.advance(0);
+  await settle();
+  await clock.advance(2_000);
+  await waitUntil(() => spy.sent.length === 1, "broadcast on fresh truth");
+  positions.stale = true;
+  await clock.advance(6_000);
+  await settle();
+  assert.equal(spy.sent.length, 1, "stale read → no broadcast");
+  assert.notEqual(await episodeOf(control, "SOL-PERP"), null, "existing episode untouched");
+  await keeper.stop();
+  await leader.stop();
 });
 
 test("reconcile_redrive_repairs_below_cursor_gaps", async () => {
@@ -526,6 +849,7 @@ test("reconcile_redrive_repairs_below_cursor_gaps", async () => {
     policies: async () => [keeperPolicy()],
     snapshots,
     tripCloser: tripCloserSpy(),
+    positions: noopPositions(),
     sweep: { signatures: async () => [{ signature: LOST, slot: 100, payload: guardianEventPayload(decoded, LOST, POLICY) }] },
     ingest,
     control,
@@ -574,7 +898,7 @@ test("daemon_wiring_surfaces_job_errors", async () => {
     });
     const handle = createDaemon(
       cfg,
-      { adapter: fakeAdapter(), tripCloser: tripCloserSpy() },
+      { adapter: fakeAdapter(), tripCloser: tripCloserSpy(), positions: noopPositions() },
       { clock, control: failingControl, onJobError: (job, err) => recorded.push({ job, err }) },
     );
     await clock.advance(0); // the election step fails and must surface
