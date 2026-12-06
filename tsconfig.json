@@ -37,6 +37,7 @@
     "shared/**/*.ts",
     "services/**/*.ts",
     "db/**/*.ts",
+    "lib/**/*.ts",
     "drizzle.config.ts",
     "tests/be/**/*.ts",
     "tests/fe/**/*.ts",
