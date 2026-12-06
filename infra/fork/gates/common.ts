@@ -425,6 +425,20 @@ export function revokeIx(owner) {
   });
 }
 
+// Builds the owner-only `rearm` instruction (G-7's owner-rearm leg):
+// `killed|reduce_only → armed` (§3.6). Per the IDL the account group is
+// exactly [owner (signer, writable), policy (writable)] with no args.
+export function rearmIx(owner) {
+  return new TransactionInstruction({
+    programId: pk(GUARDIAN),
+    keys: [
+      { pubkey: pk(owner), isSigner: true, isWritable: true },
+      { pubkey: pk(policyPda(owner)), isSigner: false, isWritable: true },
+    ],
+    data: encodeInstruction("rearm", {}),
+  });
+}
+
 // Registers the owner's Phoenix trader account (fresh fork wallets, the
 // watch-item probe). Permissionless: no permission account in the account
 // group, so a cloned-GlobalConfiguration permission gate is the only way it

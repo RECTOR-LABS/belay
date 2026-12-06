@@ -2,14 +2,20 @@
 // the oracle pusher freezes publish slots → a fresh order attempt trips the
 // venue tripwire — a TYPED VenueTripwire refusal in a SUCCESSFUL tx, and the
 // policy transitions to trip_state ReduceOnly (Tripped event). Resumed leg:
-// control.sh resume → fresh publish slots → the order lands (G-2 class).
+// control.sh resume → OWNER-REARM leg: the demo owner signs `rearm`
+// (owner-only, reduce_only → armed) → fresh publish slots → the order lands
+// (G-2 class). The rearm is REQUIRED: A2 check 2 (trip_state gate) refuses
+// every risk-increasing order on a reduce_only policy, so a resumed leg
+// without rearm fails closed by design.
 //
 // BASELINE-GATED — timed session only: §3.9 check 4 (baseline) PRECEDES
 // check 5 (tripwire), so the stopped leg needs a PROMOTED fresh baseline
 // (§B.1 pre-seed) or every order refuses StaleBaseline before the tripwire
 // can fire. assertStagedPolicy enforces that; this script only calls the
 // gate. Env: GATE_OWNER=<owner pubkey>; GATE_AGENT_KEYPAIR=<path> (the
-// agent the orders are signed with — add_pda_trader pattern, fork-created).
+// agent the orders are signed with — add_pda_trader pattern, fork-created);
+// GATE_OWNER_KEYPAIR=<path> (the demo owner's keypair, signs the rearm leg —
+// unset = fail-closed before any leg).
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { Keypair } from "@solana/web3.js";
@@ -30,6 +36,7 @@ import {
   loadPolicy,
   enumVariantName,
   assertOracleBinding,
+  rearmIx,
 } from "./common.ts";
 import { assertStagedPolicy, ensureFlightStaged } from "./trip-close.ts";
 
@@ -58,7 +65,13 @@ await runGate("G-7", async () => {
   const owner = pk(ownerEnv);
   await assertStagedPolicy(owner);
   assert(process.env.GATE_AGENT_KEYPAIR, "GATE_AGENT_KEYPAIR unset — pass the fork-created demo agent keypair path");
+  assert(process.env.GATE_OWNER_KEYPAIR, "GATE_OWNER_KEYPAIR unset — the timed session must pass the owner keypair for the rearm leg");
   const agent = Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(process.env.GATE_AGENT_KEYPAIR, "utf8"))));
+  const ownerKeypair = Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(process.env.GATE_OWNER_KEYPAIR, "utf8"))));
+  assert(
+    ownerKeypair.publicKey.equals(owner),
+    `GATE_OWNER_KEYPAIR is ${ownerKeypair.publicKey.toBase58()}, expected the GATE_OWNER ${owner.toBase58()} — rearm is owner-only`,
+  );
 
   // §C oracle-binding duty (trip path): same helper as g2.
   const binding = await assertOracleBinding();
@@ -84,6 +97,16 @@ await runGate("G-7", async () => {
     control("resume");
   }
 
+  // OWNER-REARM leg: the tripwire left the policy reduce_only, and A2 check 2
+  // refuses every risk-increasing order on a reduce_only policy — the resumed
+  // leg lands ONLY after the owner signs `rearm` (reduce_only → armed).
+  const rearm = await sendAndConfirm([rearmIx(owner)], [ownerKeypair], "rearm (owner)");
+  const policyAfterRearm = await loadPolicy(owner);
+  assert(
+    JSON.stringify(policyAfterRearm.trip_state) === JSON.stringify({ Armed: {} }),
+    `rearm did not land: trip_state still ${JSON.stringify(policyAfterRearm.trip_state)}, expected armed before the resumed order`,
+  );
+
   // RESUMED leg: fresh publish slots → the order lands (G-2 evidence class).
   let landed;
   for (let attempt = 1; attempt <= 5; attempt++) {
@@ -105,7 +128,7 @@ await runGate("G-7", async () => {
     signature: landed.sig,
     slot: landed.slot,
     measured: [
-      `stopped leg: VenueTripwire refusal in successful tx ${trippedRec.sig}, trip_state → reduce_only; resumed leg: order landed ${landed.sig} after control.sh resume`,
+      `stopped leg: VenueTripwire refusal in successful tx ${trippedRec.sig}, trip_state → reduce_only; owner-rearm leg: rearm tx ${rearm.sig}, trip_state read back armed; resumed leg: order landed ${landed.sig} after control.sh resume`,
       `oracle binding ${binding.field} == ${binding.feed}`,
       "stale-oracle acceptance rows (refusal tx logs):",
       ...oracleLines,
