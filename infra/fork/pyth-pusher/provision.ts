@@ -18,7 +18,9 @@
 // The lab answer (rulings §C Task 12, parent-authorized): the fork re-creates
 // its OWN oracle surface from operator-held keys; two accounts are patched
 // in place (global configuration, perp asset map) among the ELEVEN genesis
-// account overrides written OUTSIDE the repo —
+// account overrides written OUTSIDE the repo (the count is unchanged: the
+// riskAuthority fix patches a FIELD of the already-overridden global
+// configuration, no new account file) —
 // the keypair in the per-repo secret store (~/Documents/secret/belay/), the
 // genesis account JSONs (permission, global configuration, perp asset map,
 // 3× program + programdata pairs, guardian program + programdata) under
@@ -27,6 +29,9 @@
 //
 // Usage:  node --experimental-strip-types infra/fork/pyth-pusher/provision.ts
 // Env:    ORACLE_PUSHER_KEYPAIR (keypair path; default secret-store path)
+//         FORK_RISK_AUTHORITY_KEYPAIR (absolute path to the risk-authority
+//         keypair, ~/Documents/secret/belay/risk-authority.json; required —
+//         fail-closed if unset or missing)
 //         FORK_MAINNET_RPC_URL  (clone source for the account bytes; else the
 //         running fork at FORK_RPC_URL, default http://127.0.0.1:8899)
 // Output: the genesis account files + the exact boot lines (README "Start").
@@ -51,6 +56,20 @@ const GLOBAL_CONFIGURATION = "2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ";
 // operator oracle key and parents the permission there — every key in the
 // chain is operator-held.
 const CONFIG_ORACLE_AUTHORITY_OFFSET = 136;
+// GlobalConfiguration.currentAuthorities.riskAuthority byte offset — the
+// venue authority that gates collateral deposits (a fresh owner trader is
+// seeded flags 0x6, lacking CAN_DEPOSIT). Production's value is Ellipsis-held
+// (8wTcJdg4…), a PRODUCTION key the fork cannot hold, so provisioning
+// re-points it at the secret-store risk-authority keypair (below).
+const CONFIG_RISK_AUTHORITY_OFFSET = 72;
+// Lab stand-in for the production riskAuthority: the RISK-AUTHORITY keypair
+// held in the per-repo secret store (~/Documents/secret/belay/
+// risk-authority.json; pubkey EWkau9nraAR3PeXKXv1s9on3acg1h1rAadTvpWoU3HnH).
+// Provisioning loads it via FORK_RISK_AUTHORITY_KEYPAIR (absolute path) —
+// same key-source pattern as the oracle-authority keypair, fail-closed if
+// unset or missing. NEVER a hardcoded or freshly generated key here: the
+// persisted file is what makes the authority reproducible across rebuilds.
+const PRODUCTION_RISK_AUTHORITY = "8wTcJdg4Xw3wnvmBu7Sokn3c2UnnHUhuB5g9sfeCMidR";
 // Cloned exchange root authority (Task 12 clone list; Probe-0 CONFIRMED).
 const EXCHANGE_ROOT = "GPgADQrhzGoUgLqxsZMKvSpwcLaJFVTq6gEixKhmcwpm";
 // The three cloned programs must ride in as genesis account overrides too:
@@ -174,6 +193,41 @@ const cfg = await (async () => {
 })();
 if (cfg.data.length !== 2560) throw new Error(`unexpected global configuration size ${cfg.data.length}`);
 cfg.data.set(oracleAddress.toBytes(), CONFIG_ORACLE_AUTHORITY_OFFSET);
+
+// Controller ruling (2026-12-06, funding research): LAB-FORK GENESIS FIDELITY —
+// the cloned config's riskAuthority is a PRODUCTION Ellipsis key (8wTcJdg4…)
+// the fork cannot hold; the venue gates collateral deposits on it (the staged
+// owner trader sits at flags 0x6, no CAN_DEPOSIT). Re-point it at the
+// secret-store RISK-AUTHORITY keypair (FORK_RISK_AUTHORITY_KEYPAIR, loaded
+// below). Asserted by value at the decoder-named offset — NOT a uniqueness
+// scan, the production key also sits at marketAuthority @104 in the real
+// clone (measured 2026-12-06); idempotent on re-runs against an
+// already-patched config.
+{
+  const keypairPath = process.env.FORK_RISK_AUTHORITY_KEYPAIR;
+  if (!keypairPath) {
+    throw new Error("FORK_RISK_AUTHORITY_KEYPAIR unset — export the absolute path to the risk-authority keypair (~/Documents/secret/belay/risk-authority.json)");
+  }
+  if (!existsSync(keypairPath)) {
+    throw new Error(`risk-authority keypair missing: ${keypairPath} — restore it from the secret store`);
+  }
+  const standIn = new PublicKey(
+    Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(keypairPath, "utf8")))).publicKey.toBytes(),
+  );
+  const current = new PublicKey(cfg.data.subarray(CONFIG_RISK_AUTHORITY_OFFSET, CONFIG_RISK_AUTHORITY_OFFSET + 32));
+  if (current.toBase58() !== standIn.toBase58()) {
+    // Assert by VALUE AT THE OFFSET, not by uniqueness scan: the production
+    // riskAuthority bytes appear TWICE in the cloned config (riskAuthority
+    // @72 AND marketAuthority @104 — measured on the real cloned account,
+    // 2026-12-06), so a scan throws fail-closed. The offset is decoder-named
+    // (AuthoritySet order: root@40, risk@72, market@104, oracle@136).
+    if (current.toBase58() !== PRODUCTION_RISK_AUTHORITY) {
+      throw new Error(`riskAuthority ${current.toBase58()} @${CONFIG_RISK_AUTHORITY_OFFSET}: neither production (${PRODUCTION_RISK_AUTHORITY}) nor the stand-in — revisit the patch`);
+    }
+    cfg.data.set(standIn.toBytes(), CONFIG_RISK_AUTHORITY_OFFSET);
+    console.log(`riskAuthority ${PRODUCTION_RISK_AUTHORITY} → ${standIn.toBase58()} @${CONFIG_RISK_AUTHORITY_OFFSET} (lab-fork genesis fidelity, controller ruling; ${keypairPath})`);
+  }
+}
 
 // Controller ruling (2026-12-06, ledger): LAB-FORK GENESIS FIDELITY —
 // test-validator cannot reproduce mainnet restart history, so the cloned
