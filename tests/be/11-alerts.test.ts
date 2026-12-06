@@ -499,3 +499,239 @@ test("dedupe_key_scopes_by_network", async () => {
   const again = await delivery.claim({ channel: "discord", rule: "refusal", eventId: "sigX:2:Refusal", slot: 5, network: "mainnet-fork" });
   assert.equal(again.inserted, false);
 });
+
+// --- coverage campaign (2026-12-06): rule-mapping + fan-out retry arms -------
+// Each assertion pins a consumer-visible outcome: a draft with its exact
+// §11 copy, a suppressed draft (no alert for unparsed input), or a
+// delivery receipt left pending/sent by the retry ladder.
+
+test("alert_rules_mapping_arms — copy variants, suppressions, and margin threshold edges", () => {
+  // Fractional-cents limit renders two-decimal dollars in the {$X} slot
+  // (the rope rule is the only place the sentence renders).
+  const [ropeDraft] = evaluateAlerts({
+    policy: { ...POLICY_ROPE, dailyLossLimitUsdCents: 100_50 },
+    events: [
+      snapshotEvent("frac-base", 10, Date.parse("2026-12-05T23:00:00Z") / 1000, 100_00),
+      snapshotEvent("frac-over", 20, Date.parse("2026-12-06T01:00:00Z") / 1000, 10_00),
+    ],
+  });
+  assert.match(ropeDraft.body, /stops adding risk after \$100\.50 lost today\./);
+
+  // LeverageCapExceeded with numeric expected/reference spells the typed line.
+  const [capped] = evaluateAlerts({ policy: POLICY_ROPE, events: [refusalEvent()] });
+  assert.equal(capped.subject, "belay — Refused: 10× exceeds the 5× cap");
+
+  // Details present but non-numeric → falls back to the plain "Refused" row.
+  const [plainFallback] = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ payload: { ...(refusalEvent().payload as Record<string, unknown>), details: { expected: "junk", reference: null } } })],
+  });
+  assert.equal(plainFallback.subject, "belay — Refused");
+  assert.equal(plainFallback.body, ALERT_COPY.refusalRow.replace("{plain words}", "Refused").replace("{typed enum}", "`LeverageCapExceeded`"));
+
+  // Non-object details → plain "Refused" too (never crashes on junk).
+  const [junkDetails] = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ payload: { ...(refusalEvent().payload as Record<string, unknown>), details: "corrupt" } })],
+  });
+  assert.equal(junkDetails.subject, "belay — Refused");
+
+  // Out-of-enum reason → NO draft (unparsed refusal is never alerted).
+  const suppressed = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ payload: { ...(refusalEvent().payload as Record<string, unknown>), reason: "BrandNewVariant" } })],
+  });
+  assert.deepEqual(suppressed, []);
+
+  // Null payload → skipped without a crash.
+  assert.deepEqual(evaluateAlerts({ policy: POLICY_ROPE, events: [ledgerEvent({ payload: null })] }), []);
+
+  // Tripped neither reduce_only nor killed → no draft, no crash.
+  const weirdTrip = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ kind: "Tripped", payload: { event: "Tripped", tripState: "freeze" } })],
+  });
+  assert.deepEqual(weirdTrip, []);
+
+  // PolicyTransition Kill action (object AND plain-string forms) → killed.
+  const killObj = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ kind: "PolicyTransition", payload: { event: "PolicyTransition", data: { action: { Kill: {} } } } })],
+  });
+  assert.equal(killObj[0].rule, "killed");
+  assert.equal(killObj[0].subject, "belay — agent refused entirely");
+  const killString = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ kind: "PolicyTransition", payload: { event: "PolicyTransition", data: { action: "Kill" } } })],
+  });
+  assert.equal(killString[0].rule, "killed");
+
+  // PolicyTransition with non-object data or a non-Kill action → no draft.
+  assert.deepEqual(evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ kind: "PolicyTransition", payload: { event: "PolicyTransition", data: "corrupt" } })],
+  }), []);
+  assert.deepEqual(evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ kind: "PolicyTransition", payload: { event: "PolicyTransition", data: { action: { Rearm: {} } } } })],
+  }), []);
+
+  // Arrival order never matters: same-slot rows sort by event id.
+  const ordered = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [
+      ledgerEvent({ eventId: "b-sig:2:Refusal", signature: "b-sig", payload: { ...(refusalEvent().payload as Record<string, unknown>) } }),
+      ledgerEvent({ eventId: "a-sig:2:Refusal", signature: "a-sig", payload: { ...(refusalEvent().payload as Record<string, unknown>) } }),
+    ],
+  });
+  assert.deepEqual(ordered.map((d) => d.eventId), ["a-sig:2:Refusal", "b-sig:2:Refusal"]);
+});
+
+test("rope_nearly_used_arms — zero limit, no baseline, first-cross edge, and junk snapshots", () => {
+  // Zero daily loss limit → the rule never arms.
+  assert.deepEqual(evaluateAlerts({ policy: { ...POLICY_ROPE, dailyLossLimitUsdCents: 0 }, events: [snapshotEvent("s1", 100, 1, 0)] }), []);
+
+  // A snapshot with no strictly-earlier same-UTC-day baseline has no loss
+  // claim — no draft.
+  const noBaseline = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [snapshotEvent("s1", 100, Date.parse("2026-12-06T10:00:00Z") / 1000, 50_00)],
+  });
+  assert.deepEqual(noBaseline, []);
+
+  // Junk equity/takenAt in the snapshot payload → skipped, no crash.
+  const junk = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [
+      ledgerEvent({ eventId: "junk:0:SnapshotWritten", kind: "SnapshotWritten", payload: { event: "SnapshotWritten", data: { equity_usd_cents: "NaN-ish", taken_at: null } } }),
+      snapshotEvent("s0", 50, Date.parse("2026-12-05T10:00:00Z") / 1000, 100_00),
+    ],
+  });
+  assert.deepEqual(junk.filter((d) => d.rule === "rope-nearly-used"), []);
+
+  // A non-SnapshotWritten payload with SnapshotWritten kind → skipped.
+  const foreign = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ eventId: "f:0:SnapshotWritten", kind: "SnapshotWritten", payload: { event: "Refusal" } })],
+  });
+  assert.deepEqual(foreign, []);
+
+  // First cross of the 4/5 threshold fires exactly once; staying crossed
+  // does not re-fire; dipping below and re-crossing fires again.
+  const day = (h: number) => Date.parse("2026-12-06T00:00:00Z") / 1000 + h * 3600;
+  const prevDay = Date.parse("2026-12-05T23:00:00Z") / 1000;
+  const events = [
+    snapshotEvent("base", 10, prevDay, 100_00), // $100 baseline (yesterday)
+    snapshotEvent("under", 20, day(1), 90_00), // $10 lost — under $80
+    snapshotEvent("over", 30, day(2), 10_00), // $90 lost — crosses (fires)
+    snapshotEvent("still", 40, day(3), 5_00), // still crossed (no re-fire)
+    snapshotEvent("recover", 50, day(4), 95_00), // $5 lost — dips under
+    snapshotEvent("re-cross", 60, day(5), 10_00), // $90 lost — re-crosses (fires)
+  ];
+  const drafts = evaluateAlerts({ policy: POLICY_ROPE, events }).filter((d) => d.rule === "rope-nearly-used");
+  assert.deepEqual(drafts.map((d) => d.eventId), ["over", "re-cross"], "the 4/5 threshold is edge-triggered");
+
+  // autoCloseEnabled=true → margin draft drops the autoClose caption.
+  const autoOn = evaluateAlerts({
+    policy: { ...POLICY_ROPE, autoCloseEnabled: true },
+    events: [refusalEvent()],
+    margin: { current: { health: "danger", slot: 100 }, previous: { health: "healthy", slot: 90 } },
+  });
+  const marginDraft = autoOn.find((d) => d.rule === "margin-threshold");
+  assert.ok(marginDraft);
+  assert.equal(marginDraft.body, ALERT_COPY.keepsLosingLine, "no caption when auto-close is already on");
+});
+
+test("margin_threshold_arms — fires on first danger, silent when it was already danger, silent on empty batch", () => {
+  const withMargin = { current: { health: "at_risk" as const, slot: 100 }, previous: { health: "healthy" as const, slot: 90 } };
+
+  // healthy → at_risk fires, keyed on the newest ledger event, with caption.
+  const fires = evaluateAlerts({ policy: POLICY_ROPE, events: [refusalEvent()], margin: withMargin });
+  const draft = fires.find((d) => d.rule === "margin-threshold");
+  assert.ok(draft);
+  assert.equal(draft.eventId, "sig1:2:Refusal");
+  assert.equal(draft.body, `${ALERT_COPY.keepsLosingLine} ${ALERT_COPY.autoCloseCaption}`);
+
+  // Already danger before → no re-fire.
+  const stayed = evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [refusalEvent()],
+    margin: { current: { health: "danger", slot: 100 }, previous: { health: "at_risk", slot: 90 } },
+  });
+  assert.equal(stayed.filter((d) => d.rule === "margin-threshold").length, 0);
+
+  // Margin reading with an EMPTY event batch → no draft (no ledger anchor).
+  assert.equal(evaluateAlerts({ policy: POLICY_ROPE, events: [], margin: withMargin }).length, 0);
+
+  // Healthy → healthy → no draft.
+  assert.equal(evaluateAlerts({
+    policy: POLICY_ROPE,
+    events: [refusalEvent()],
+    margin: { current: { health: "healthy", slot: 100 }, previous: { health: "healthy", slot: 90 } },
+  }).filter((d) => d.rule === "margin-threshold").length, 0);
+});
+
+test("fanout_transport_and_receipt_arms — thrown sends stay pending, keyless acks fall back", async () => {
+  const clock = simClock(NOW);
+
+  // A sink that throws on the first send (transport failure — §9 transient),
+  // then acks WITHOUT a messageId (some providers echo nothing).
+  const messages: string[] = [];
+  let send = 0;
+  const sink = {
+    async send(message: Parameters<AlertSink["send"]>[0]) {
+      messages.push(renderMessage(message));
+      send += 1;
+      if (send === 1) {
+        // The transport failure path is a THROWN error, not a result object.
+        throw new Error("socket hangup");
+      }
+      return { ok: true, messageId: null } as SinkResult;
+    },
+  };
+  const db = await freshDb();
+  const fanout = createFanout({ db, clock, sinks: [{ channel: "discord", sink }], retryStore: memoryRetryStore() });
+  const input = { policy: POLICY_ROPE, events: [refusalEvent()], network: NETWORK };
+
+  // First run: send throws → receipt stays pending with a scheduled retry.
+  await fanout.run(input);
+  let rows = await db.select().from(deliveries);
+  assert.equal(rows[0].state, "pending", "a transport failure leaves the delivery pending");
+  assert.equal(rows[0].sentAt, null);
+
+  // Advance past the exponential backoff and re-run: the ack (messageId
+  // null) marks sent with the dedupe key as the fallback message id.
+  await clock.advance(24 * 3600 * 1000);
+  await fanout.run(input);
+  rows = await db.select().from(deliveries);
+  assert.equal(rows[0].state, "sent");
+  assert.ok(String(rows[0].messageId).length > 0, "keyless ack still records a message id");
+  assert.equal(messages.length, 2, "exactly one retry after the failure");
+});
+
+test("fanout_aged_out_row — a pending receipt outside the batch window waits for its own tick", async () => {
+  const clock = simClock(NOW);
+  const db = await freshDb();
+  // Run 1: sink 429s (Retry-After honored) → row pending with future backoff.
+  const rateLimited = mockSink([{ ok: false, status: 429, retryAfterMs: 60_000, error: "slow down" }]);
+  const fanout = createFanout({ db, clock, sinks: [{ channel: "discord", sink: rateLimited.sink }], retryStore: memoryRetryStore() });
+  const input = { policy: POLICY_ROPE, events: [refusalEvent()], network: NETWORK };
+  await fanout.run(input);
+  assert.equal((await db.select().from(deliveries))[0].state, "pending");
+
+  // Run 2 (after the backoff elapses): a DIFFERENT event drives this tick —
+  // the aged-out row is not in the window, stays pending, never marked sent.
+  await clock.advance(120_000);
+  const fresh = mockSink([{ ok: true, messageId: "m-other" }]);
+  const fanout2 = createFanout({ db, clock, sinks: [{ channel: "discord", sink: fresh.sink }], retryStore: memoryRetryStore() });
+  await fanout2.run({
+    policy: POLICY_ROPE,
+    events: [ledgerEvent({ eventId: "other:2:Refusal", signature: "other" })],
+    network: NETWORK,
+  });
+  const rows = await db.select().from(deliveries);
+  const agedOut = rows.find((r) => r.dedupeKey === "mainnet-fork:discord:refusal:sig1:2:Refusal");
+  assert.equal(agedOut?.state, "pending", "the aged-out row waits for a tick that re-derives it (at-least-once)");
+  const other = rows.find((r) => r.dedupeKey === "mainnet-fork:discord:refusal:other:2:Refusal");
+  assert.equal(other?.state, "sent");
+});

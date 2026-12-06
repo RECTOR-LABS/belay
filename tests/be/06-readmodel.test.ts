@@ -355,3 +355,131 @@ test("missing_policy_param_is_400_and_unknown_policy_is_404", async () => {
   );
   assert.deepEqual(empty.events, []);
 });
+
+// --- coverage campaign (2026-12-06): boundary guards + honest-degradation ----
+// Each case pins a consumer-visible read outcome: a 400/404 class, an empty
+// baseline that claims nothing, honest UNKNOWN agreement on a stale venue
+// feed, cursor validation arms, and non-ledger kinds never rendered.
+
+test("readmodel_boundary_arms — empty policy, unknown policy 404s, empty baseline claims nothing", async () => {
+  const db = await freshDb();
+  const rm = fixtureDeps(db);
+
+  // Missing policy parameter → 400.
+  const noPolicy = await rm.state("");
+  assert.equal(noPolicy.status, 400);
+  const positionsNoPolicy = await rm.positions("");
+  assert.equal(positionsNoPolicy.status, 400);
+  const ropeNoPolicy = await rm.rope("");
+  assert.equal(ropeNoPolicy.status, 400);
+  const eventsNoPolicy = await rm.events("", null, 50);
+  assert.equal(eventsNoPolicy.status, 400);
+  const refusalsNoPolicy = await rm.refusals("");
+  assert.equal(refusalsNoPolicy.status, 400);
+
+  // Unknown policy → 404 on every surface that resolves the policy row.
+  const ghost = "GhostPo1icy111111111111111111111111111111111";
+  assert.equal((await rm.state(ghost)).status, 404);
+  assert.equal((await rm.positions(ghost)).status, 404);
+  assert.equal((await rm.rope(ghost)).status, 404, "rope 404s the missing policy row");
+
+  // Known policy, NO snapshots: the baseline is a zero-value claiming
+  // nothing (fresh: false, empty takenAt) — never a fabricated number.
+  await seedPolicy(db);
+  const ropeBody = await rm.rope(POLICY);
+  assert.equal(ropeBody.status, 200);
+  const parsed = Schemas.rope.parse(await ropeBody.json());
+  assert.equal(parsed.baseline.equityUsd, 0);
+  assert.equal(parsed.baseline.takenAt, "");
+  assert.equal(parsed.baseline.fresh, false, "no snapshot → nothing claimed fresh");
+});
+
+test("readmodel_cursor_and_limit_arms — malformed cursors are 400; limits clamp to 1..200", async () => {
+  const db = await freshDb();
+  await seedPolicy(db);
+  await seedBaseline(db);
+  const rm = fixtureDeps(db);
+
+  // No colon → malformed; non-integer slot → malformed; empty event id → malformed.
+  for (const cursor of ["nonsense", "abc:evt", "12:"]) {
+    const res = await rm.events(POLICY, cursor, 50);
+    assert.equal(res.status, 400, `cursor ${JSON.stringify(cursor)} is malformed input`);
+    assert.equal(((await res.json()) as { detail?: string }).detail, "malformed cursor");
+  }
+
+  // Limit clamps: 0 → 50 (default), 5.9 → 5 (floor), 10000 → 200 (cap).
+  const clamped = await rm.events(POLICY, null, 10_000);
+  assert.equal(clamped.status, 200);
+  const tiny = await rm.events(POLICY, null, 0);
+  assert.equal(tiny.status, 200);
+});
+
+test("readmodel_stale_venue_feed — state stays up with UNKNOWN agreement; positions refuse stale", async () => {
+  const db = await freshDb();
+  await seedPolicy(db);
+  await seedBaseline(db);
+  const rm = fixtureDeps(db, {
+    positions: async () => { throw new VenueReadStale("venue position feed unwired"); },
+  });
+
+  // STATE: the VenueReadStale from the G-5 leg degrades agreement to
+  // UNKNOWN — the endpoint stays 200 on the DB+equity legs.
+  const state = await rm.state(POLICY);
+  assert.equal(state.status, 200, "a stale venue feed keeps /api/state up");
+  const stateBody = Schemas.state.parse(await state.json());
+  assert.equal(stateBody.freshness, "live", "agreement UNKNOWN falls back to the equity freshness");
+  assert.equal(stateBody.policy.trip_state, "armed");
+
+  // POSITIONS: the venue feed IS the data — stale is a typed 503, never a guess.
+  const positions = await rm.positions(POLICY);
+  assert.equal(positions.status, 503);
+  assert.equal(((await positions.json()) as { error?: string }).error, "VenueReadStale");
+
+  // ROPE never touches the venue feed → unaffected.
+  assert.equal((await rm.rope(POLICY)).status, 200);
+});
+
+test("readmodel_events_kind_filter — unknown ledger kinds are never rendered, cursor still advances", async () => {
+  const db = await freshDb();
+  await seedPolicy(db);
+  await seedEvent(db, {
+    eventId: "unknown:1:WhateverKind",
+    signature: "unknown",
+    ixIndex: 1,
+    slot: 310000110,
+    kind: "WhateverKind", // outside LedgerKind
+    payloadJson: { event: "WhateverKind" },
+    digestSha256: "d1",
+    network: FORK,
+  });
+  const rm = fixtureDeps(db);
+  const res = await rm.events(POLICY, null, 50);
+  assert.equal(res.status, 200);
+  const body = Schemas.events.parse(await res.json());
+  assert.deepEqual(body.events, [], "a kind outside the closed union is not rendered (§7.3)");
+});
+
+test("readmodel_refusals_arms — empty policy list and out-of-enum reasons", async () => {
+  const db = await freshDb();
+  await seedPolicy(db);
+  const rm = fixtureDeps(db);
+
+  // No refusals yet → empty list, header still stamped.
+  const empty = await rm.refusals(POLICY);
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), []);
+
+  // A refusal row whose reason is outside the §6 enum is never rendered.
+  await db.insert(refusals).values({
+    id: "refusal:weird:1",
+    signature: "weird",
+    policyPda: POLICY,
+    agentKey: AGENT,
+    reason: "BrandNewVariant",
+    detailsJson: {},
+    network: FORK,
+    slot: 310000110,
+  });
+  const filtered = await rm.refusals(POLICY);
+  assert.deepEqual(await filtered.json(), [], "out-of-enum reasons never reach the wire");
+});

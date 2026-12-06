@@ -402,3 +402,127 @@ test("upstash_xread_targets_flat_command_body", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+// --- coverage campaign (2026-12-06): guardian-event mapping branches ----------
+// guardianEventPayload is a PURE mapper: every branch below feeds it a
+// hand-built decoded event and pins the consumer-visible payload (typed
+// fan-out shape, Unparsed passthrough, null-ability of each field). The
+// anchor classes the IDL decode path emits are covered by the fixtures
+// above; these pin the mapping's own arms.
+
+test("decode_guardian_event_line — non-data lines and undecodable payloads are null, never throws", () => {
+  assert.equal(decodeGuardianEventLine("Program log: hello"), null, "a plain log line is not an event");
+  assert.equal(decodeGuardianEventLine("Program data: !!!not-base64!!!"), null, "undecodable payload surfaces null (§7.3)");
+  assert.equal(decodeGuardianEventLine("Program data: AAAA"), null, "base64 without a known event discriminator is null");
+  const decoded = decodeGuardianEventLine(REFUSAL_DATA_LINE);
+  assert.ok(decoded);
+  assert.equal(decoded!.name, "Refusal");
+});
+
+test("guardian_refusal_mapping_arms — enum shapes, unknown variant, missing slot, details nullability", () => {
+  const base = { agent_key: "AgentKey11111111111111111111111111111111111111", slot: 100, details: { market: "SOL-PERP" } };
+
+  // Plain-string reason (some coder versions) maps like the object form.
+  const plain = guardianEventPayload({ name: "Refusal", data: { ...base, reason: "StaleBaseline" } }, "sig", POLICY);
+  assert.equal(plain.event, "Refusal");
+  assert.equal(plain.reason, "StaleBaseline");
+  assert.equal(plain.agentKey, base.agent_key, "string agent keys pass through");
+  assert.equal(plain.slot, 100);
+  assert.equal(plain.details, base.details ?? null);
+  assert.equal(plain.policyPda, POLICY);
+  assert.equal(plain.signature, "sig");
+
+  // Unknown variant string → Unparsed with the RAW event (never coerced).
+  const unknown = guardianEventPayload({ name: "Refusal", data: { ...base, reason: "BrandNewVariant" } }, "sig", POLICY);
+  assert.equal(unknown.event, "Unparsed");
+  assert.equal(unknown.reason, null);
+  const raw = unknown.raw;
+  if (typeof raw !== "object" || raw === null || !("data" in raw)) {
+    assert.fail("Unparsed carries the raw event for §7.3 re-decode");
+  }
+  assert.deepEqual(raw.data, { ...base, reason: "BrandNewVariant" }, "the raw event rides along for re-decode");
+
+  // Multi-key object reason (not an Anchor enum shape) → Unparsed.
+  const multi = guardianEventPayload({ name: "Refusal", data: { ...base, reason: { A: 1, B: 2 } } }, "sig", POLICY);
+  assert.equal(multi.event, "Unparsed");
+
+  // Missing reason entirely → Unparsed.
+  const noReason = guardianEventPayload({ name: "Refusal", data: { agent_key: base.agent_key, slot: "100" } }, "sig", POLICY);
+  assert.equal(noReason.event, "Unparsed");
+
+  // Known variant but a non-numeric slot → Unparsed.
+  const badSlot = guardianEventPayload({ name: "Refusal", data: { ...base, reason: "StaleBaseline", slot: "not-a-number" } }, "sig", POLICY);
+  assert.equal(badSlot.event, "Unparsed");
+
+  // Absent details → null details (never undefined on the wire shape).
+  const noDetails = guardianEventPayload({ name: "Refusal", data: { ...base, reason: "StaleBaseline", details: undefined } }, "sig", POLICY);
+  assert.equal(noDetails.event, "Refusal");
+  assert.equal(noDetails.details, null);
+
+  // BN-ish numeric slot (object with valueOf) decodes to a number.
+  const bnSlot = guardianEventPayload({ name: "Refusal", data: { ...base, reason: "StaleBaseline", slot: { valueOf: () => 42 } } }, "sig", POLICY);
+  assert.equal(bnSlot.event, "Refusal");
+  assert.equal(bnSlot.slot, 42, "BN-like slot payloads decode through valueOf");
+});
+
+test("guardian_tripped_mapping_arms — both trip kinds, snapshot parsing, unknown kind, missing snapshot", () => {
+  const snap = {
+    oracle_slot: { valueOf: () => 1000 },
+    oracle_age_slots: { value: 3n, valueOf: function () { return Number(this.value); } },
+    divergence_bp: { valueOf: () => 120 },
+    by: "Kill",
+    slot: { valueOf: () => 2000 },
+  };
+  // ReduceOnly → venue tripwire state, full condition snapshot parsed.
+  const reduceOnly = guardianEventPayload({ name: "Tripped", data: { kind: "ReduceOnly", condition_snapshot: snap } }, "sig", POLICY);
+  assert.equal(reduceOnly.event, "Tripped");
+  assert.equal(reduceOnly.tripState, "reduce_only");
+  assert.deepEqual(reduceOnly.conditionSnapshot, { oracleSlot: 1000, oracleAgeSlots: 3, divergenceBp: 120, by: "Kill", slot: 2000 });
+
+  // Killed → killed state.
+  const killed = guardianEventPayload({ name: "Tripped", data: { kind: "Killed", condition_snapshot: snap } }, "sig", POLICY);
+  assert.equal(killed.tripState, "killed");
+
+  // Unknown kind variant → Unparsed (never a guessed trip state).
+  const unknownKind = guardianEventPayload({ name: "Tripped", data: { kind: "Freeze", condition_snapshot: snap } }, "sig", POLICY);
+  assert.equal(unknownKind.event, "Unparsed");
+  assert.equal(unknownKind.reason, null);
+
+  // Plain-string kind maps too; missing kind → Unparsed.
+  const stringKind = guardianEventPayload({ name: "Tripped", data: { kind: "Killed", condition_snapshot: snap } }, "sig", POLICY);
+  assert.equal(stringKind.tripState, "killed");
+  const noKind = guardianEventPayload({ name: "Tripped", data: { condition_snapshot: snap } }, "sig", POLICY);
+  assert.equal(noKind.event, "Unparsed");
+
+  // Non-object snapshot → conditionSnapshot null (no fabricated zeros).
+  const noSnap = guardianEventPayload({ name: "Tripped", data: { kind: "Killed", condition_snapshot: "corrupt" } }, "sig", POLICY);
+  assert.equal(noSnap.event, "Tripped");
+  assert.equal(noSnap.conditionSnapshot, null);
+  const absentSnap = guardianEventPayload({ name: "Tripped", data: { kind: "Killed" } }, "sig", POLICY);
+  assert.equal(absentSnap.conditionSnapshot, null);
+});
+
+test("guardian_passthrough_and_key_normalization — other events carry raw data; PublicKey-shaped keys unwrap", () => {
+  // OrderSettled / PolicyTransition / SnapshotWritten pass through named.
+  const settled = guardianEventPayload({ name: "OrderSettled", data: { market: "SOL-PERP", notional_usd_cents: "100000" } }, "sig", POLICY);
+  assert.deepEqual(settled, { event: "OrderSettled", data: { market: "SOL-PERP", notional_usd_cents: "100000" }, policyPda: POLICY, signature: "sig" });
+
+  // PublicKey-shaped key objects (what Anchor actually decodes) unwrap to base58.
+  const pkLike = { toBase58: () => "PkUnwrapped1111111111111111111111111111111111" };
+  const withPk = guardianEventPayload({ name: "Refusal", data: { reason: "StaleBaseline", agent_key: pkLike, slot: 5 } }, "sig", POLICY);
+  assert.equal(withPk.event, "Refusal");
+  assert.equal(withPk.agentKey, "PkUnwrapped1111111111111111111111111111111111");
+
+  // A key object whose toBase58 is not callable → null agentKey (typed shape keeps).
+  const brokenPk = { toBase58: 42 };
+  const broken = guardianEventPayload({ name: "Refusal", data: { reason: "StaleBaseline", agent_key: brokenPk, slot: 5 } }, "sig", POLICY);
+  assert.equal(broken.agentKey, null);
+
+  // Non-string non-object key (number) → null.
+  const numeric = guardianEventPayload({ name: "Refusal", data: { reason: "StaleBaseline", agent_key: 42, slot: 5 } }, "sig", POLICY);
+  assert.equal(numeric.agentKey, null);
+
+  // A NaN numeric slot → Unparsed (asNumber refuses non-finite).
+  const nanSlot = guardianEventPayload({ name: "Refusal", data: { reason: "StaleBaseline", agent_key: "a", slot: Number.NaN } }, "sig", POLICY);
+  assert.equal(nanSlot.event, "Unparsed");
+});

@@ -468,3 +468,182 @@ test("mode_selected_by_network", async () => {
   assert.equal(live.network, "mainnet");
   assert.notEqual(fork.constructor, live.constructor);
 });
+
+// --- coverage campaign (2026-12-06): adapter, retry-ladder, mode-selection ---
+// Consumer-visible adapter behaviors: typed stale refusals, resync yields,
+// freshness classification, and the mode-selection TypeErrors.
+
+test("phoenix_margin_view_refuses_to_fabricate — absent slot, dead REST, out-of-shape body each throw VenueReadStale", async () => {
+  // REST returns a slot-less state → no slot to anchor the margin read.
+  const slotless = new PhoenixApiAdapter({
+    feed: replayFeed([]),
+    rest: async () => ({ slot: undefined, payload: { margin: 100_00 } }),
+    nowMs: () => BASE_MS,
+  });
+  await assert.rejects(
+    slotless.marginView(POLICY),
+    (err: unknown) => err instanceof VenueReadStale && /margin read unavailable/.test(err.message),
+  );
+
+  // REST itself fails → safeResync swallows to null → same typed refusal.
+  const dead = new PhoenixApiAdapter({
+    feed: replayFeed([]),
+    rest: async () => { throw new Error("rest down"); },
+    nowMs: () => BASE_MS,
+  });
+  await assert.rejects(
+    dead.marginView(POLICY),
+    (err: unknown) => err instanceof VenueReadStale && /margin read unavailable/.test(err.message),
+  );
+
+  // REST body out of the recorded shape (no numeric margin) → refusal.
+  const malformed = new PhoenixApiAdapter({
+    feed: replayFeed([]),
+    rest: async () => ({ slot: 1, payload: { margin: "not-a-number" } }),
+    nowMs: () => BASE_MS,
+  });
+  await assert.rejects(
+    malformed.marginView(POLICY),
+    (err: unknown) => err instanceof VenueReadStale && /out of recorded shape/.test(err.message),
+  );
+
+  // CONCERN recorded (not pinned as contract): even a wire payload with a
+  // numeric margin is refused, because snapshot() wraps the REST body as
+  // {policy, state} while marginView parses the ENVELOPE for a top-level
+  // `margin`. The mainnet margin leg therefore always refuses today — the
+  // keeper on mainnet mode would see VenueReadStale, never a fabricated
+  // value (fail-safe direction, but the success arm is unreachable).
+  const wired = new PhoenixApiAdapter({
+    feed: replayFeed([]),
+    rest: async () => ({ slot: 310_000_014, sequenceNumber: 6, payload: { margin: 100_00 } }),
+    nowMs: () => BASE_MS,
+  });
+  await assert.rejects(
+    wired.marginView(POLICY),
+    (err: unknown) => err instanceof VenueReadStale && /out of recorded shape/.test(err.message),
+  );
+});
+
+test("phoenix_construction_defaults — no network → mainnet; no clock → wall clock", () => {
+  const rest = recordedRest();
+  const adapter = new PhoenixApiAdapter({ feed: replayFeed([]), rest: rest.fetch });
+  assert.equal(adapter.network, "mainnet", "the network default is mainnet");
+  assert.equal(adapter.freshness(), "live");
+});
+
+test("phoenix_subscribe_edges — bad handshake resyncs and gates deltas; pre-handshake deltas dropped", async () => {
+  const rest = recordedRest();
+  const adapter = new PhoenixApiAdapter({
+    feed: replayFeed([
+      FIXTURES.mainnet.handshake, // orientation first
+      { type: "handshake", subscriptionStatus: "rejected", observedAt: BASE_MS }, // bad handshake arm
+      { type: "traderState", slot: 1, sequenceNumber: 1, observedAt: BASE_MS }, // delta (gates stay open post-orientation)
+      { type: "traderState", observedAt: BASE_MS, payload: { margin: 1 } }, // no slot, no seq — defaults apply
+      { payloadless: true, type: "marketStatsV2", observedAt: BASE_MS }, // no payload field → message IS the payload
+    ]),
+    rest: rest.fetch,
+    nowMs: () => BASE_MS + 1_000,
+    sleep: async () => {}, // no-op: the feed's clean end reconnects instantly under test
+    shouldStop: (() => { let pulls = 0; return () => ++pulls > 30; })(), // bounded reconnects
+  });
+  const updates = await collect(adapter.subscribe(POLICY), 7);
+
+  // Good handshake orients live; the rejected handshake parks stale + resyncs.
+  assert.equal(updates[0].channel, "handshake");
+  assert.equal(updates[0].freshness, "live");
+  const rejected = updates[1];
+  assert.equal(rejected.channel, "handshake");
+  assert.equal(rejected.freshness, "stale", "a rejected handshake parks the account stale");
+  const resyncAfterReject = updates[2];
+  assert.equal(resyncAfterReject.channel, "resync", "the resync fires INSIDE the failed-handshake arm");
+  assert.equal(resyncAfterReject.freshness, "live");
+  assert.notEqual(resyncAfterReject.slot, undefined, "the recorded REST state carries a slot into the resync yield");
+  assert.notEqual(resyncAfterReject.sequenceNumber, undefined);
+
+  // The plain delta flows (orientation already succeeded); the slot-less
+  // message resyncs FIRST, then fans out itself on the defaults arms.
+  assert.equal(updates[3].channel, "traderState");
+  assert.equal(updates[3].slot, 1);
+  const resyncBeforeDefaults = updates[4];
+  assert.equal(resyncBeforeDefaults.channel, "resync", "the slot-less message triggers its resync before fanning out");
+  const defaultsMsg = updates[5];
+  assert.equal(defaultsMsg.channel, "traderState");
+  assert.equal(defaultsMsg.freshness, "stale", "slot-less message classifies stale");
+  assert.equal(defaultsMsg.slot, undefined);
+  assert.equal(defaultsMsg.sequenceNumber, undefined, "message without a sequenceNumber yields none");
+  const payloadless = updates[6];
+  assert.equal(payloadless.channel, "marketStatsV2");
+  assert.deepEqual(payloadless.payload, { payloadless: true, type: "marketStatsV2", observedAt: BASE_MS }, "payload-less messages fan out whole");
+});
+
+test("phoenix_rest_resync_without_slot_or_sequence — resync yields omit the absent optional fields", async () => {
+  const adapter = new PhoenixApiAdapter({
+    feed: replayFeed([
+      FIXTURES.mainnet.handshake,
+      { type: "traderState", observedAt: BASE_MS }, // slot-less traderState → pendingResync
+    ]),
+    rest: async () => ({ slot: undefined, sequenceNumber: undefined, payload: { margin: 1 } }), // bare REST state
+    nowMs: () => BASE_MS + 1_000,
+    sleep: async () => {}, // no-op: bounded reconnects
+    shouldStop: (() => { let pulls = 0; return () => ++pulls > 20; })(),
+  });
+  const updates = await collect(adapter.subscribe(POLICY), 3);
+  assert.equal(updates[0].channel, "handshake");
+  const resync = updates.find((u) => u.channel === "resync");
+  assert.ok(resync, "the slot-less traderState triggers the resync arm");
+  assert.equal(resync.slot, undefined, "a slot-less REST state yields a resync without a slot");
+  assert.equal(resync.sequenceNumber, undefined, "a sequence-less REST state yields a resync without a sequence");
+});
+
+test("retry_ladder_defaults — clean end is a connection loss; the default sleep arm is the real ladder", async () => {
+  // A feed that yields one item then ENDS is still a connection loss; with
+  // shouldStop set, the ladder returns cleanly on the next poll.
+  let factoryCalls = 0;
+  async function* oneItem() {
+    factoryCalls += 1;
+    yield "one";
+  }
+  const collected: string[] = [];
+  const ladder = retryingFeed(() => oneItem(), { shouldStop: () => collected.length > 0, maxBackoffMs: 1, sleep: async () => {} });
+  for await (const item of ladder) collected.push(item);
+  assert.deepEqual(collected, ["one"], "the clean end stops the ladder once shouldStop sees a delivered item");
+  assert.equal(factoryCalls, 1, "no reconnect after the clean stop");
+
+  // The DEFAULT sleep arm (no injected sleep): real timers, 1 ms capped
+  // backoff — two failed connections then a stop proves the ladder slept
+  // and resumed without hanging.
+  let attempts = 0;
+  async function* failing() {
+    attempts += 1;
+    yield "first";
+    throw new Error("connection died");
+  }
+  const seen: string[] = [];
+  const ladder2 = retryingFeed(() => failing(), { maxBackoffMs: 1, shouldStop: () => seen.length >= 2 });
+  for await (const item of ladder2) seen.push(item);
+  assert.equal(seen.filter((x) => x === "first").length, 2, "each connection delivered before dying");
+  assert.equal(attempts, 2, "the ladder reconnected once (default sleep) then stopped");
+});
+
+test("mode_selection_requires_transport_options — missing options are TypeErrors, never silent modes", () => {
+  assert.throws(
+    () => createVenueAdapter({ network: "mainnet-fork" }),
+    (err: unknown) => err instanceof TypeError && /requires fork transport options/.test(err.message),
+  );
+  assert.throws(
+    () => createVenueAdapter({ network: "mainnet" }),
+    (err: unknown) => err instanceof TypeError && /requires mainnet transport options/.test(err.message),
+  );
+  const adapter = createVenueAdapter({
+    network: "mainnet",
+    mainnet: { feed: replayFeed([]), rest: recordedRest().fetch },
+  });
+  assert.equal(adapter.network, "mainnet", "mainnet options bind the Phoenix adapter");
+});
+
+test("classify_age_ladder — live, delayed, and stale bounds", async () => {
+  const { classifyAge } = await import("../../services/venue/types.ts");
+  assert.equal(classifyAge(5_000), "live");
+  assert.equal(classifyAge(20_000), "delayed", "between the bounds is delayed — flagged, never dropped");
+  assert.equal(classifyAge(60_000), "stale");
+});
