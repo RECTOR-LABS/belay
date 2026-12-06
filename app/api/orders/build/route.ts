@@ -2,9 +2,10 @@
 // adapter: parse the body, bind production deps (Helius RPC edge + Upstash
 // replay cache); the contract lives in services/txapi.ts.
 import { createTxApi, prodDeps } from "../../../../services/txapi.ts";
+import { lazy } from "../../../../shared/env.ts";
 
-const api = createTxApi(prodDeps());
+const getApi = lazy(() => createTxApi(prodDeps()));
 
 export async function POST(request: Request): Promise<Response> {
-  return api.ordersBuild(await request.json().catch(() => null));
+  return getApi().ordersBuild(await request.json().catch(() => null));
 }

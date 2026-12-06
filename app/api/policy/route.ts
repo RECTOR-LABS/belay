@@ -2,9 +2,10 @@
 // policy transitions (addAgent|revokeAgent|setLimits|setAutoClose|rearm);
 // OwnerOnly in-body for non-owners. Thin adapter over services/txapi.ts.
 import { createTxApi, prodDeps } from "../../../services/txapi.ts";
+import { lazy } from "../../../shared/env.ts";
 
-const api = createTxApi(prodDeps());
+const getApi = lazy(() => createTxApi(prodDeps()));
 
 export async function POST(request: Request): Promise<Response> {
-  return api.policy(await request.json().catch(() => null));
+  return getApi().policy(await request.json().catch(() => null));
 }

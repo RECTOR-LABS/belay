@@ -2,9 +2,10 @@
 // SPEC-FE §4 row 16): unsigned Phoenix trader-account creation transaction;
 // TraderAccountExists in-body when one already exists. Thin adapter.
 import { createTxApi, prodDeps } from "../../../../services/txapi.ts";
+import { lazy } from "../../../../shared/env.ts";
 
-const api = createTxApi(prodDeps());
+const getApi = lazy(() => createTxApi(prodDeps()));
 
 export async function POST(request: Request): Promise<Response> {
-  return api.accountBuild(await request.json().catch(() => null));
+  return getApi().accountBuild(await request.json().catch(() => null));
 }

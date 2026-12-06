@@ -50,3 +50,17 @@ export function env(
   }
   return result.data;
 }
+
+// Build-safe construction: Next's build imports every route module to
+// collect page data, so module scope must never resolve env. lazy() defers
+// an env-derived construction to the first call — which fails closed there
+// with the same actionable missing-var error — and caches the value only
+// after that first success (per-lambda reuse); a failed construction leaves
+// the cache empty, so the next request retries.
+export function lazy<T>(make: () => T): () => T {
+  let cell: { value: T } | undefined;
+  return () => {
+    cell ??= { value: make() };
+    return cell.value;
+  };
+}

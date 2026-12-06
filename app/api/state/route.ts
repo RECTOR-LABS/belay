@@ -4,10 +4,11 @@
 // only parses the query string and binds the production deps (Neon
 // singleton + DB-backed equity feed).
 import { createReadModel, prodDeps } from "../../../services/readmodel.ts";
+import { lazy } from "../../../shared/env.ts";
 
-const readModel = createReadModel(prodDeps());
+const getReadModel = lazy(() => createReadModel(prodDeps()));
 
 export async function GET(request: Request): Promise<Response> {
   const policy = new URL(request.url).searchParams.get("policy") ?? "";
-  return readModel.state(policy);
+  return getReadModel().state(policy);
 }

@@ -5,15 +5,16 @@
 // guarded by the VENUE_FINDING_INGEST_TOKEN shared secret — unconfigured
 // fails closed, missing/wrong token 401, malformed measurement 400.
 import { createVenueFindingApi, prodDeps } from "../../../services/venue-finding.ts";
+import { lazy } from "../../../shared/env.ts";
 
-const api = createVenueFindingApi(prodDeps());
+const getApi = lazy(() => createVenueFindingApi(prodDeps()));
 
 export async function GET(): Promise<Response> {
-  return api.get();
+  return getApi().get();
 }
 
 export async function POST(request: Request): Promise<Response> {
-  return api.ingest(
+  return getApi().ingest(
     await request.json().catch(() => null),
     request.headers.get("x-belay-ingest-token"),
   );
