@@ -172,7 +172,7 @@ export function encodeInstruction(name, args) {
 export const RISK_INCREASING_ARGS = {
   market: pk(SOL_PERP_MARKET),
   side: { Long: {} },
-  notional_usd_cents: new BN(1_000), // $10.00 — risk-increasing, well under every rope cap
+  notional_usd_cents: new BN(10_000), // $100.00 — deterministic fee threshold: two opens accrue ≈8–12c taker fees (measured 0.8–1.2c at $10, ×10), comfortably past the re-run's 1c daily-loss rope (at $10 the accrual was a coin flip). Compliant with the §3.1 defaults: caps are 10_000 bp (100%) of live equity, so $100 needs ≥$100 collateral (planned $300–500 admits it with headroom) and post-fill leverage $100/$300 ≈ 0.33× ≤ max_leverage 5
   risk_class: { RiskIncreasing: {} },
   kind: { Market: {} },
   limit_price_q64: null,
