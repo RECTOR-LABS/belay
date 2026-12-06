@@ -1,0 +1,68 @@
+# belay — Public/private sanitization map (DRAFT)
+
+> **Draft for RECTOR plan-end approval — uncommitted.** This is the boundary map for the public submission, not the appendix itself. Sources of record: `session-handoff-2026-12-06-b.md` (Pending §R list), the execution rulings file `docs/superpowers/plans/2026-12-05-belay-build-rulings.md` §R/§B/§C, both SDD ledgers, `12-judge-sim.md`, `08-house-docs-convention.md`. Read with README-DRAFT.md and ABOUT-DRAFT.md.
+
+## (a) §R items — public wording vs private wording
+
+| # | §R item (source) | Private-appendix wording (what happened) | Public-safe wording / action |
+|---|---|---|---|
+| 1 | **D-1 self-heal promise** (rulings §R-1; DESIGN-ADR:198, PROGRAM-SPEC:233) | One-signature stale-baseline self-heal is unreachable except ~1 h/day after the UTC-midnight promotion; A4's anchor rule makes post-midnight snapshots never-promote. Options were (a) keep docs wording + accept window, (b) redefine promotion/freshness. | Docs must not promise an unconditional self-heal. Public line (already enforced in FE copy, rulings §B.3): "a policy armed today accepts de-risk orders only until the first UTC-midnight baseline promotion; the refresh is one signature once the window opens." RECTOR rules (a) vs (b); if (b), the docs amendment re-pins the §11 banner test. |
+| 2 | **D-2 write timing** (rulings §R-2, §A5) | Docs said order-path snapshot written "before checks"; shipped code writes it after all rope checks / before CPI, because refusals must stay zero-state. Three normative lines carry the old order: PROGRAM-SPEC §3.9 row 4, SPEC-BE §6 S-11 row, plan Global Constraints line 20. | Public wording: "the order-path snapshot is written on the order path after every rope check passes and before the venue CPI — refused orders write nothing." Sanitization pass edits the three named lines; never describe the discrepancy publicly as a bug found late. |
+| 3 | **post_only product decision** (rulings §R-3, §A1, §C) | `post_only` = typed pre-chain abort. Real support needs a Phoenix vendor surface for delegated resting/post-only orders or a custody-model change; FE remedy copy ("Retry with post-only") was superseded by ruling and dropped. | Public wording: order kinds are what the venue's delegation surface supports; unsupported kinds are refused pre-chain with a typed error, before any signature costs gas. SPEC-FE §7 `SlippageBandExceeded` remedy line needs the supersession recorded in the same pass. |
+| 4 | **PolicySnapshot trip-direction** (rulings §R-4; ledger Task 4) | Wire events `PolicyTransition.previous/new` carry identical rope snapshots; §3.6's annotation wants trip direction (killed/reduce_only → armed). BE derives direction from transition pairs; widening PolicySnapshot is a spec amendment RECTOR owns. | Public wording (if no amendment): "trip direction is derived in the read model from transition pairs; wire events carry the rope snapshot only." If RECTOR amends, PROGRAM-SPEC §3.6 + IDL + committed `services/venue/idl/guardian.json` regenerate together. |
+| 5 | **First-day product gap** (rulings §B/A14, §R-5) | A policy armed today refuses risk-increasing orders (`StaleBaseline`) until the next UTC-midnight promotion — a real day-one constraint, mitigated operationally: gates pre-seed the policy before the UTC day; the demo runbook pre-arms the day before. | Public wording: state the constraint plainly (README Limitations carries it; About does not need it). Never publish the ops mitigation internals (pre-seed scripts, fork-clock reasoning) — those stay in the runbook appendix. If RECTOR wants same-day trading, that is the §R-1(b) spec change, not a docs patch. |
+| 6 | **Flash-only review gap** (ledger PARALLEL LANE + REVIEW TIER CORRECTION; handoff -b) | Frontier per-call model unavailable in the harness ("m1" rejected). Plan 1 final reviews ran flash-high; Task 9/11 round-2 re-review seats actually ran `zai/glm-5.3-flash:low` — the handoff's "flash-high" for those seats was wrong and the ledger corrects it. RECTOR decides acceptability for a custody-adjacent program. | Private appendix only. Nothing public ever represents review-model tiers; no action needed in shipped docs. Record actual tiers in the plan-end summary verbatim from the ledger correction. |
+| 7 | **x-as-of header tension** (ledger Task 6 + FINAL-REVIEW DEFERRED) | Array bodies carry per-row as-of with no top-level header; POST build/refusal bodies return `schema.parse(body)` with no top-level `asOf/network`. Open question at Plan 2 final review: does "every API response carries asOf" extend to POST bodies, or is in-band per §8.2 the intended reading? | Docs must not claim "every response carries a top-level as-of header" until ruled. Public-safe: "every displayed number carries its as-of" (product-level claim, true). After the Plan 2 ruling: either wrap POST envelopes (code change) or amend SPEC-BE §1 wording — triage together with item 8. |
+| 8 | **§4 id-format deviation** (ledger Task 5, ruling + RULING CORRECTION lines) | Ledger identity shipped as `${signature}:${kind-ordinal}:${kind}` (implementer variant of the controller ruling) to keep `(network, signature, ix)` UNIQUE from re-collapsing co-tx pairs. Same-kind bundled repeats still collapse and are honestly documented; full fix awaits webhook-path ix-level attribution. §4 of SPEC-BE says natural key `(signature, instruction index)`. | Public wording: "ledger identity is (network, signature, kind-disambiguated instruction ordinal); same-kind bundled repeats are a documented residual, replaced when webhook-path attribution lands." If RECTOR prefers spec-as-written, the deviation moves to README Limitations verbatim instead. |
+| 9 | **§11 `?highlight=1` reconciliation** (ledger Task 11; SPEC-UIUX §11 alert format) | SPEC-UIUX §11 pins alert deep links as `/activity/[id]?highlight=1`; Task 11 shipped `?event=<id>`; the FE journey uses `?step=`/`?demo=1` pins. Spec and implementation diverge on the param scheme. | Pick one scheme in the sanitization pass and align SPEC-UIUX §11 + the FE route docs; recommendation: adopt the shipped `?event=<id>` (no code churn) and amend the §11 line. Flagged in Open questions. |
+| 10 | **Killed-body S-10 ratification** (ledger Task 11) | The alert body for a **killed** policy reuses the S-10 agent-scoped line ("The rope binds whoever signs through the guardian…") although a kill is an owner action, not an agent-scoped event. S-10 strings are binding copy asserted byte-for-byte in tests, so changing the body is a ruling, not a typo fix. | If ratified: no public change (the copy renders as tested). If amended: change the §11 table row + the alert-body test together, one commit, before the pitch video records. Recommendation: ratify — the killed-policy notification is still read by the agent owner and the line is true. |
+
+## (b) Internal scoring and judge-sim material
+
+**Moves to the private appendix (never public):**
+
+| Material | Source | Why private |
+|---|---|---|
+| Approach scores A–D, r0 + r1, per-judge per-criterion (A-cut 20.70 · D-cut 18.80 · B-α 18.05 · C 17.65 · B-β 15.80 gate-G4) | `12-judge-sim.md` §5, §7 | Strategy record; shows the field's ranking math and RECTOR's selection reasoning. No judge needs it; revealing scores invites re-litigation. |
+| Judge personas, frozen weights, gates, "the question they will ask" | `12-judge-sim.md` §4, §4.5 | Per-judge pressure points are attack surface if a competitor reads the repo. |
+| Loss conditions and demo-path design per candidate | `12-judge-sim.md` §6 | Same class as above. |
+| Competitive cluster scan (116 builds, 9 clusters, ten-point white-space verdict) | `10-competitive-clusters.md` | Recon-level field mapping; the distilled public-safe slice already lives in PRD §3 / DESIGN §2. |
+| Judge models, Stocklana winners, top-6 checklist, judge hooks | `04-judges-and-winning-patterns.md` | How-to-win-this-hackathon notes. |
+| All vault recon + handoff artifacts (`~/.local/handoffs/solana-hackathon-dec-2026/`) | vault | Process record, live probe dates, RECTOR ops. |
+| Both SDD ledgers + task briefs/reports/review records (`.superpowers/`) | worktrees | Internal execution record incl. advisory-bypass incidents and review-tier notes. |
+
+**Already public in `docs/` (keep, with citation hygiene):**
+
+| Material | Where | Status |
+|---|---|---|
+| 116-build field calibration + cluster separation table | PRD §3, DESIGN §2 | Public-safe (dated, scoped, no judge internals). **Conflict:** DESIGN §2 ends "MOAT scores 6 versus `tilt`'s lane at 3 (`12-judge-sim.md` §7.3)" — internal score language + a dead vault path. Reword to the qualitative claim (the lanes do not collide; the non-custodial seat is unoccupied). |
+| Alternatives-considered table with r1 composites and per-criterion scores | DESIGN §5 | **RECTOR decision.** It is decision rationale, not strategy; but it publishes the judge-sim scores verbatim and cites the vault file. Options: (i) ship as-is with the citation reworded to "internal judge simulation, 2026-12-05"; (ii) keep the verdict column, drop the per-criterion table; (iii) move the whole table to the private appendix. Recommendation: (ii) — verdicts show honesty, scores show internals. |
+| Viability verdict MODERATE + ranked barriers | PRD §4 | Public-safe by house convention (honesty beats polish). |
+| Third-party scope table (tilt, gapguard, liquidation-guard, Autopsy, Solflare, clusters) | PRD §3.2 | Public-safe: verified scopes, dated, fair-use descriptions of public repos. |
+| Anti-goals citing "judge-sim loss condition G1/C5" | DESIGN §3 | Keep the anti-goal; reword the parenthetical citation (same dead-path issue). |
+
+**Global citation conflict (all seven docs):** the docs of record cite `artifacts/recon/NN-*.md` paths throughout (DESIGN §18, SPEC-BE preamble, PRD §3…). Those paths do not exist in a public clone. Sanitization pass: replace file citations with dated prose ("verified against vendor documentation, 2026-12-05") or a one-line note that primary sources were archived privately. Mechanical, must not change any normative line.
+
+## (c) Must NOT ship publicly
+
+| Class | Paths / items |
+|---|---|
+| These drafts themselves | `docs/drafts/` never ships: this map never (it names keypair directories, handoff paths and judge-sim totals); ABOUT-DRAFT only after RECTOR strips the draft note + `[RECTORY]` block; README-DRAFT only after approval, renamed to `README.md`. A commit sweep that catches `docs/drafts/` ships the boundary map itself — exclude the directory from any public-tree staging. |
+| Handoff vault | `~/.local/handoffs/solana-hackathon-dec-2026/` — every handoff, MEMORY.md, `artifacts/recon/*`, `docs-contract.md`, builder-check, fan-out briefs |
+| SDD execution record | `.worktrees/belay-build/.superpowers/`, `.worktrees/belay-fe/.superpowers/` (ledgers, briefs, reports, review records, evidence dirs) |
+| Rulings + plans (RECTOR decision; recommendation: strip) | `docs/superpowers/plans/2026-12-05-belay-build-rulings.md` — carries §A execution rulings, §B ops mitigation internals, §R RECTOR items, §D deferred-minors index. The three implementation plans carry dispatch mechanics and review-seat bookkeeping. Public repo ships `docs/` of record only, or moves both under a private dir. |
+| Secrets and key material | `~/Documents/secret/belay/*` (guardian keypair, oracle authority, `risk-authority.json`), `~/.local/share/belay-fork/timed/*` (stage keypairs), the `.env` files (symlinked into both worktrees), and any value for `FORK_RISK_AUTHORITY_KEYPAIR`, `GATE_OWNER`, `GATE_AGENT_KEYPAIR`, `VENUE_FINDING_INGEST_TOKEN` — env *names* in `.env.example` are fine; values never. Note: the genesis risk-authority stand-in pubkey `EWkau9…3HnH` is a lab stand-in, not a secret; shipping the mechanism description is optional and recommended against (see Open questions 8). |
+| Strategy/process files | `12-judge-sim.md`, `10-competitive-clusters.md`, `04-judges-and-winning-patterns.md`, `05-vercel-platform-map.md`, `09-lab-assets-inventory.md`, `13-adrena-arena-audit.md`, `11-write-paths-and-hooks.md` (vault-only today — keep them vault-only) |
+| Ops records | funding-log.md, RESTAGE ORDER v3, caffeinate/session ops, the A12 incident + advisory-bypass ledger lines |
+
+## (d) Open questions for RECTOR
+
+1. **DESIGN §5 alternatives table** — ship scores as-is (reworded citation), keep verdicts only (recommended), or move to the appendix?
+2. **Plans + rulings file on the public repo** — strip from the public branch (recommended: docs of record only) or ship as method evidence?
+3. **§4 id-format** — amend SPEC-BE §4 to the shipped identity (recommended) or keep spec-as-written and carry the deviation in README Limitations?
+4. **`?highlight=1` vs `?event=<id>`** — which scheme becomes canon in SPEC-UIUX §11? (Recommended: the shipped `?event=<id>`.)
+5. **Killed-body alert copy** — ratify the S-10 agent-scoped line (recommended) or amend §11 + test before recording?
+6. **"Open source" claim** — ABOUT-DRAFT says the program is open source; the gate resolution set license none (all rights reserved). Drop the word from the About, or reopen the license ruling before submission? (Also check DESIGN/PRD for the same claim before deciding.)
+7. **Public repo identity** — `github.com/RECTOR-LABS/belay` is the private remote today; is that org/name what ships?
+8. **Fork infra depth** — does `infra/fork/` ship in full (gate reproducibility argument) or summarized (README + evidence JSON only), keeping the genesis-patch mechanics private?
+9. **x-as-of** — after the Plan 2 final-review ruling, wrap POST envelopes with top-level `asOf/network` or amend SPEC-BE §1 wording? (Triage with item 3 of §R table.)
