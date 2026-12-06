@@ -425,20 +425,29 @@ async function rpcCall<T>(rpcEndpoint: string, method: string, params: unknown[]
   return body.result as T;
 }
 
-async function guardianPayloadFromTx(
+/**
+ * Decodes EVERY Guardian event carried in an RPC transaction's log messages
+ * (final-review I-4: the committed program emits MULTIPLE events per tx —
+ * order: SnapshotWritten + OrderSettled; kill: PolicyTransition + Tripped —
+ * so decoding only the FIRST line structurally dropped the second from the
+ * reconcile repair; the ledger permanently lacked that OrderSettled/Tripped
+ * row). One payload per decoded `Program data:` line, in log order.
+ */
+async function guardianPayloadsFromTx(
   rpcEndpoint: string,
   signature: string,
   policyPda: string,
-): Promise<unknown | null> {
+): Promise<unknown[]> {
   const tx = await rpcCall<{
     meta?: { logMessages?: string[] } | null;
     slot?: number;
   } | null>(rpcEndpoint, "getTransaction", [signature, { encoding: "json", commitment: "confirmed" }]);
+  const payloads: unknown[] = [];
   for (const line of tx?.meta?.logMessages ?? []) {
     const decoded = decodeGuardianEventLine(line);
-    if (decoded !== null) return guardianEventPayload(decoded, signature, policyPda);
+    if (decoded !== null) payloads.push(guardianEventPayload(decoded, signature, policyPda));
   }
-  return null;
+  return payloads;
 }
 
 export function rpcSignatureSweep(rpcEndpoint = process.env.SOLANA_RPC_ENDPOINT): SignatureSweep {
@@ -455,8 +464,13 @@ export function rpcSignatureSweep(rpcEndpoint = process.env.SOLANA_RPC_ENDPOINT)
         const signature = String(row.signature ?? "");
         const slot = Number(row.slot ?? 0);
         if (!signature || !slot) continue;
-        const payload = await guardianPayloadFromTx(rpcEndpoint, signature, policy.policyPda);
-        if (payload !== null) out.push({ signature, slot, payload });
+        // ONE SWEEP ENTRY PER EVENT (I-4): the pipeline's ledger dedupe
+        // decides written vs idempotent duplicate per event, so re-driving
+        // every co-tx event repairs a lost second event instead of
+        // replaying only the first (idempotent duplicate).
+        for (const payload of await guardianPayloadsFromTx(rpcEndpoint, signature, policy.policyPda)) {
+          out.push({ signature, slot, payload });
+        }
       }
       return out;
     },

@@ -14,12 +14,15 @@
 // contact, no credentials, no real sockets (controller wall).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { count, eq } from "drizzle-orm";
+import { BN, BorshCoder } from "@coral-xyz/anchor";
+import { Keypair, PublicKey } from "@solana/web3.js";
 
-import { snapshots, refusals } from "../../db/schema.ts";
+import { snapshots, refusals, events } from "../../db/schema.ts";
 import { createLedger, createCursors } from "../../db/repos/ledger.ts";
 import { createSnapshots, type SnapshotsRepo } from "../../db/repos/snapshots.ts";
 import { createIngest } from "../../services/ingest/pipeline.ts";
@@ -43,7 +46,10 @@ import {
   type TripCloser,
   type TripConfirm,
   type TripCloseTarget,
+  rpcSignatureSweep,
 } from "../../daemon/keeper.ts";
+import { guardianIdl } from "../../services/tx-build.ts";
+import { SOL_PERP_MARKET } from "../../shared/registry.ts";
 import { createDaemon, daemonConfigFromEnv } from "../../daemon/index.ts";
 import { startSubscriber, type TrackedPolicy } from "../../daemon/subscriber.ts";
 import { VenueReadStale } from "../../services/venue/types.ts";
@@ -867,6 +873,130 @@ test("reconcile_redrive_repairs_below_cursor_gaps", async () => {
   assert.deepEqual(await cursors.get(`ingest:${POLICY}`, "events"), { lastSlot: 200, lastSeq: 0 });
   const signatures = stream.entries(`events:${POLICY}`).map((e) => e.fields.signature).sort();
   assert.deepEqual(signatures, [LOST, LATER].sort());
+  await keeper.stop();
+});
+
+// --- final-review I-4 fix wave: reconcile decodes EVERY Guardian event -------
+// The committed program emits MULTIPLE events per tx (order: SnapshotWritten
+// + OrderSettled; kill: PolicyTransition + Tripped). Decoding only the FIRST
+// `Program data:` line made the sweep re-drive one idempotent duplicate while
+// the lost second event never reconciled — the ledger permanently lacked
+// that OrderSettled/Tripped row (§10 webhook loss only PARTIALLY honored).
+
+// Real Anchor-encoded event bytes (BorshCoder over the committed IDL — the
+// same encode path as tests/guardian/harness.ts), so the sweep decode is
+// proven against the wire shapes, never a hand-typed shadow.
+function encodeGuardianEvent(name: string, data: Record<string, unknown>): string {
+  const disc = createHash("sha256").update(`event:${name}`).digest().subarray(0, 8);
+  const body = Buffer.from(new BorshCoder(guardianIdl() as never).types.encode(name, data as never));
+  return Buffer.concat([disc, body]).toString("base64");
+}
+
+const MULTI_SIG = "Mult1Sig111111111111111111111111111111111111111";
+const SWEEP_OWNER = Keypair.fromSeed(createHash("sha256").update("belay-t9-sweep-owner").digest()).publicKey;
+
+/** `event` name off a decoded fan-out payload; null for any other shape. */
+function eventNameOf(payload: unknown): string | null {
+  if (payload && typeof payload === "object" && "event" in payload) {
+    const event = (payload as Record<string, unknown>).event;
+    return typeof event === "string" ? event : null;
+  }
+  return null;
+}
+const SNAP_EVENT = { equity_usd_cents: new BN(185_000), taken_at: new BN(1_765_000_000), slot: new BN(310_000_300), writer: { OrderPath: {} } };
+const SETTLED_EVENT = {
+  policy_pda: SWEEP_OWNER,
+  agent_key: SWEEP_OWNER,
+  market: new PublicKey(SOL_PERP_MARKET),
+  side: { Long: {} },
+  notional_usd_cents: new BN(100_000),
+  risk_class: { RiskIncreasing: {} },
+  outcome: { Filled: {} },
+  refusal_reason: null,
+  slot: new BN(310_000_300),
+  landed_slot: new BN(310_000_301),
+};
+
+test("sweep_decodes_every_guardian_event_per_tx — one SweepEntry per co-tx event (I-4)", async () => {
+  // The production sweep (rpcSignatureSweep) over a stubbed RPC edge whose
+  // tx logs carry TWO Guardian events — the order tx shape.
+  const realFetch = globalThis.fetch;
+  const previousEndpoint = process.env.SOLANA_RPC_ENDPOINT;
+  try {
+    process.env.SOLANA_RPC_ENDPOINT = "http://127.0.0.1:8899";
+    const snapLine = `Program data: ${encodeGuardianEvent("SnapshotWritten", SNAP_EVENT)}`;
+    const settledLine = `Program data: ${encodeGuardianEvent("OrderSettled", SETTLED_EVENT)}`;
+    globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { method: string };
+      if (body.method === "getSignaturesForAddress") {
+        return Response.json({ result: [{ signature: MULTI_SIG, slot: 310_000_300 }] });
+      }
+      if (body.method === "getTransaction") {
+        return Response.json({
+          result: {
+            slot: 310_000_300,
+            meta: { logMessages: [snapLine, settledLine] },
+          },
+        });
+      }
+      return Response.json({ result: null });
+    }) as typeof fetch;
+    const sweep = rpcSignatureSweep();
+    const entries = await sweep.signatures({ policyPda: POLICY, authority: SWEEP_OWNER.toBase58(), pdaIndex: 0, markets: ["SOL-PERP"] });
+    assert.equal(entries.length, 2, "one SweepEntry per decoded event — not just the first");
+    assert.ok(entries.every((e) => e.signature === MULTI_SIG && e.slot === 310_000_300));
+    const kinds = entries.map((e) => eventNameOf(e.payload)).sort();
+    assert.deepEqual(kinds, ["OrderSettled", "SnapshotWritten"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (previousEndpoint === undefined) delete process.env.SOLANA_RPC_ENDPOINT;
+    else process.env.SOLANA_RPC_ENDPOINT = previousEndpoint;
+  }
+});
+
+test("reconcile_fills_the_lost_second_event_of_a_multi_event_tx", async () => {
+  // The reviewer's gap: a delivery loses the SECOND event of an order tx.
+  // Event 1 (SnapshotWritten) is in the ledger; the sweep re-drives BOTH;
+  // the pipeline's dedupe no-ops event 1 and LANDS the missing event 2.
+  const { db, clock, control, snapshots } = await keeperSetup();
+  const stream = memStream();
+  const cursors = createCursors(db);
+  const ledgerRepo = createLedger(db);
+  const ingest = createIngest({ db, ledger: ledgerRepo, cursors, stream });
+  const snapPayload = guardianEventPayload(decodeGuardianEventLine(`Program data: ${encodeGuardianEvent("SnapshotWritten", SNAP_EVENT)}`)!, MULTI_SIG, POLICY);
+  const settledPayload = guardianEventPayload(decodeGuardianEventLine(`Program data: ${encodeGuardianEvent("OrderSettled", SETTLED_EVENT)}`)!, MULTI_SIG, POLICY);
+  // Only the FIRST co-tx event was delivered and committed.
+  const first = await ingest.process(
+    { channel: "guardian_event", network: NETWORK, freshness: "live", slot: 310_000_300, sequenceNumber: 1, at: new Date(NOW).toISOString(), payload: snapPayload },
+    POLICY,
+  );
+  assert.equal(first.outcome, "written");
+  assert.equal((await db.select({ n: count() }).from(events)).length, 1);
+
+  const keeper = startKeeper({
+    adapter: fakeAdapter(),
+    policies: async () => [keeperPolicy()],
+    snapshots,
+    tripCloser: tripCloserSpy(),
+    positions: noopPositions(),
+    sweep: { signatures: async () => [
+      { signature: MULTI_SIG, slot: 310_000_300, payload: snapPayload },
+      { signature: MULTI_SIG, slot: 310_000_300, payload: settledPayload },
+    ] },
+    ingest,
+    control,
+    leader: runLeaderElection({ control, key: LEASE_KEY, identity: "rec", clock }),
+    clock,
+    network: NETWORK,
+  });
+  await clock.advance(0); // settle the lease decision
+  await clock.advance(RECONCILE_TICK_MS); // the reconcile cron re-drives the sweep
+  const settledIx = LedgerKind.options.indexOf("OrderSettled");
+  const repaired = await ledgerRepo.byId(`${MULTI_SIG}:${settledIx}:OrderSettled`, NETWORK);
+  assert.ok(repaired !== null, "the lost second co-tx event reconciles into the ledger");
+  assert.equal((await db.select({ n: count() }).from(events))[0].n, 2, "event 1 stays a single idempotent duplicate");
+  const kinds = (await db.select().from(events)).map((e) => e.kind).sort();
+  assert.deepEqual(kinds, ["OrderSettled", "SnapshotWritten"]);
   await keeper.stop();
 });
 
