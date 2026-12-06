@@ -51,7 +51,7 @@ function orderIx(signer, owner) {
     keys: [
       { pubkey: pk(signer), isSigner: true, isWritable: false },
       { pubkey: pk(policyPda(owner)), isSigner: false, isWritable: true },
-      { pubkey: pk(authorityPda(owner)), isSigner: false, isWritable: false },
+      { pubkey: pk(authorityPda(owner)), isSigner: false, isWritable: true },
       { pubkey: pk(traderAccountPda(owner)), isSigner: false, isWritable: true },
       { pubkey: pk(SOL_PERP_MARKET), isSigner: false, isWritable: true },
       { pubkey: pk(PERP_ASSET_MAP), isSigner: false, isWritable: true },
