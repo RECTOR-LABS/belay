@@ -436,6 +436,44 @@ test("fork_signature_has_no_explorer_link", () => {
   expect(html).not.toMatch(/href="https?:\/\/(?!localhost)/);
 });
 
+test("evidence_footer_gates_fork_claim_on_fork_network", () => {
+  // §8.3: never a default answer — an unknown network (event-sourced
+  // bodies, /replay reuse) carries no provenance claim: no fork-manifest
+  // line, no explorer link.
+  const unknownNet = h(EvidenceBody, {
+    ...bodyBase,
+    outcome: "unknown" as const,
+    network: undefined,
+  });
+  expect(text(unknownNet)).not.toContain(
+    "fork transaction — verify via the replay manifest",
+  );
+  expect(text(unknownNet)).not.toContain("Verify on explorer");
+  expect(renderToStaticMarkup(unknownNet)).not.toMatch(
+    /href="https?:\/\/(?!localhost)/,
+  );
+  // The labelled paths are unchanged: fork claim only on fork data,
+  // explorer only on mainnet data.
+  expect(
+    text(
+      h(EvidenceBody, {
+        ...bodyBase,
+        outcome: "unknown" as const,
+        network: "mainnet-fork" as const,
+      }),
+    ),
+  ).toContain("fork transaction — verify via the replay manifest");
+  expect(
+    renderToStaticMarkup(
+      h(EvidenceBody, {
+        ...bodyBase,
+        outcome: "unknown" as const,
+        network: "mainnet" as const,
+      }),
+    ),
+  ).toMatch(/Verify on explorer/);
+});
+
 // --- WhatIfLadder (SPEC-FE §5; SPEC-UIUX §6 source chips, §8 DOM table) ------
 
 const ladderLevels: LadderLevel[] = [

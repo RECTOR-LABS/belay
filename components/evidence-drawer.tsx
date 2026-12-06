@@ -205,8 +205,12 @@ export function EvidenceBody({
           digest {event.digestSha256}
         </p>
       </section>
-      <footer className="border-t border-border pt-2">
-        {network === "mainnet" ? (
+      {/* §8.3: never a default answer — a provenance claim needs its
+          evidence. The fork line renders only on fork-labelled data; the
+          explorer link only on mainnet-labelled data; an unknown network
+          renders no footer claim at all. */}
+      {network === "mainnet" ? (
+        <footer className="border-t border-border pt-2">
           <a
             href={`${EXPLORER_TX_URL}${signature}`}
             target="_blank"
@@ -216,12 +220,14 @@ export function EvidenceBody({
             <Eye aria-hidden className="size-3" />
             Verify on explorer
           </a>
-        ) : (
+        </footer>
+      ) : network === "mainnet-fork" ? (
+        <footer className="border-t border-border pt-2">
           <p className="text-micro text-text-muted">
             fork transaction — verify via the replay manifest
           </p>
-        )}
-      </footer>
+        </footer>
+      ) : null}
     </div>
   );
 }
