@@ -16,6 +16,7 @@ import { BorshCoder } from "@coral-xyz/anchor";
 
 import {
   createTxApi,
+  OrdersSubmitRequest,
   type TxApiDeps,
   canonicalKillMessage,
   canonicalRescueMessage,
@@ -584,10 +585,75 @@ test("submit_policy_pda_mismatch_typed_refusal — supplied vs derived asserted,
   assert.equal(state.submits, 1);
 });
 
+// --- BERevokeFix Minor 1: malformed-test discrimination -----------------------
+// The two malformed submit classes must be provably DISTINCT validators,
+// not two bare 400s:
+//   · signed-tx resend class  → invalid_type @ ["signedTxBase64"]
+//   · not-base58 policyPda    → custom (the base58 refine) @ ["policyPda"]
+// The ledger complaint was that the 400 fired on the missing field
+// "regardless of refine" — the schema-level assertions below prove the
+// refine fires even when the tx field is ALSO absent, and the boundary test
+// isolates each class so the 400 is attributable to exactly one validator.
 test("submit_policy_pda_malformed_stays_400 — non-base58 non-empty is §8.1(i) validation", async () => {
   const state = freshState();
+  const deps = stubDeps(state);
+  const api = createTxApi(deps);
+  const ownerAddr = OWNER.publicKey.toBase58();
+  const signedTxBase64 = await signedRevokeTxBase64(deps.rpc, ownerAddr);
+
+  // Schema level: with a decodable tx present, the ONLY defect is the
+  // policyPda value — and the issue is the refine's (custom @ policyPda),
+  // never a missing-field invalid_type.
+  const refine = OrdersSubmitRequest.safeParse({ signedTxBase64, policyPda: "not-base58!!", kind: "revoke" });
+  assert.equal(refine.success, false);
+  assert.deepEqual(
+    refine.error.issues.map((issue) => ({ code: issue.code, path: issue.path[0] })),
+    [{ code: "custom", path: "policyPda" }],
+    "the base58 refine names the policyPda path with a custom issue",
+  );
+  // Control: the same body with a valid base58 value parses — the refine is
+  // the gate that moved, so the boundary 400 below is attributable to it.
+  assert.equal(
+    OrdersSubmitRequest.safeParse({ signedTxBase64, policyPda: policyPda(ownerAddr), kind: "revoke" }).success,
+    true,
+  );
+
+  // Boundary: 400 stands when the malformed field is the only defect; the
+  // submit edge is untouched either way.
+  const res = await api.ordersSubmit({ signedTxBase64, policyPda: "not-base58!!", kind: "revoke" });
+  assert.equal(res.status, 400);
+  assert.equal(state.submits, 0);
+});
+
+test("submit_malformed_classes_discriminated — resend class is invalid_type @ signedTxBase64", async () => {
+  // Schema level: the historical malformed body (the ledger's complaint
+  // shape — no tx at all) fails BOTH validators in one parse, on distinct
+  // paths and codes: the missing field is invalid_type @ signedTxBase64
+  // while the refine still fires as custom @ policyPda. One 400, two
+  // distinguishable causes.
+  const both = OrdersSubmitRequest.safeParse({ policyPda: "not-base58!!", kind: "revoke" });
+  assert.equal(both.success, false);
+  const issues = both.error.issues.map((issue) => ({ code: issue.code, path: issue.path[0] }));
+  assert.ok(
+    issues.some((issue) => issue.path === "signedTxBase64" && issue.code === "invalid_type"),
+    "resend class: missing signedTxBase64 is invalid_type on its own path",
+  );
+  assert.ok(
+    issues.some((issue) => issue.path === "policyPda" && issue.code === "custom"),
+    "refine class fires independently of the missing field (the ledger gap, closed)",
+  );
+  // A well-formed resend with ONLY the tx missing fails on that class alone.
+  const txOnly = OrdersSubmitRequest.safeParse({ policyPda: policyPda(OWNER.publicKey.toBase58()), kind: "revoke" });
+  assert.equal(txOnly.success, false);
+  assert.deepEqual(
+    txOnly.error.issues.map((issue) => ({ code: issue.code, path: issue.path[0] })),
+    [{ code: "invalid_type", path: "signedTxBase64" }],
+  );
+
+  // Boundary: external 400 unchanged (this is test strengthening only).
+  const state = freshState();
   const api = createTxApi(stubDeps(state));
-  const res = await api.ordersSubmit({ policyPda: "not-base58!!", kind: "revoke" });
+  const res = await api.ordersSubmit({ policyPda: policyPda(OWNER.publicKey.toBase58()), kind: "revoke" });
   assert.equal(res.status, 400);
   assert.equal(state.submits, 0);
 });

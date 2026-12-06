@@ -164,7 +164,10 @@ const KillRequest = z.object({
   issuedAt: z.number().int(),
 });
 
-const OrdersSubmitRequest = z.object({
+// Exported for test discrimination (BERevokeFix Minor 1): the malformed-input
+// classes must be assertable by Zod issue path+code, not just a bare 400.
+// External behavior is unchanged — the handler's 400 contract stays as-is.
+export const OrdersSubmitRequest = z.object({
   signedTxBase64: z.string().min(1),
   // §8.2's fixed receipt requires policyPda + kind, but §8's pinned submit
   // body is just {signedTxBase64} and the FE has no PDA source (StateResponse
