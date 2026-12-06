@@ -443,6 +443,14 @@ test("demo_6_status_line_renders_program_upgrade_deploy_fork_beta", async ({ pag
   await expect(status).toContainText(GUARDIAN_PROGRAM_ID);
   await expect(status).toContainText("upgrade authority");
   await expect(status).toContainText("last-deploy slot");
+  // The honest "—" placeholders are pinned by VALUE: a fabricated upgrade
+  // authority or slot number would pass a label-only assert.
+  await expect(status).toContainText("upgrade authority —");
+  await expect(status).toContainText("last-deploy slot —");
+  // The shell stream chip has no connection on this route: the honest idle,
+  // never a fabricated "connecting" (I5, final-review wave).
+  await expect(status).toContainText("Stream idle");
+  await expect(status).not.toContainText("connecting");
   await expect(status.getByText("Fork · mainnet-fork data")).toBeVisible();
   await expect(status.getByText("Beta · unaudited")).toBeVisible();
 });
@@ -681,6 +689,14 @@ test("csp_enforced_with_nonce_and_strict_dynamic", async ({ page }) => {
     Array.from(document.querySelectorAll("script[nonce]")).length,
   );
   expect(nonced).toBeGreaterThan(0);
+  // Fresh nonce per request: a second navigation serves a different nonce —
+  // never one reused across requests.
+  const firstNonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(csp ?? "")?.[1] ?? "";
+  const second = await page.goto("/?demo=1");
+  const secondCsp = second?.headers()["content-security-policy"] ?? "";
+  const secondNonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(secondCsp)?.[1] ?? "";
+  expect(secondNonce).toBeTruthy();
+  expect(secondNonce).not.toBe(firstNonce);
 });
 
 test("csp_connect_src_is_self_plus_config_rpc_only", async ({ page }) => {

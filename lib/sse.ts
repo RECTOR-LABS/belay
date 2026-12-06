@@ -16,6 +16,7 @@ import { LedgerEvent } from "../shared/schemas/events.ts";
 import type { EventsEnvelope, LedgerEvent as LedgerEventValue } from "../shared/schemas/events.ts";
 import type { Fetched } from "./api.ts";
 import { api } from "./api.ts";
+import { reportStreamStatus } from "./stream-status.ts";
 
 /** Stream health for the §3 status line: `connected` (live frames), `resuming`
  * (the missing-message detector is replaying from the cursor), `offline`
@@ -134,7 +135,12 @@ export function createSse(deps: SseDeps = {}): { connect(policy: string, onEvent
     let filling = false;
     let pendingGap = false;
     let connectedNow = false;
-    const status = (s: StreamStatus) => opts?.onStatus?.(s);
+    // Every transition publishes app-wide (the §3 status line chip
+    // subscribes) and to this connection's own listener.
+    const status = (s: StreamStatus) => {
+      reportStreamStatus(s);
+      opts?.onStatus?.(s);
+    };
 
     async function open(): Promise<void> {
       if (closed) return;
@@ -294,6 +300,9 @@ export function createSse(deps: SseDeps = {}): { connect(policy: string, onEvent
         cancelScheduled = null;
         abort?.abort();
         abort = null;
+        // §4 row 11: one connection per app — closing it leaves no stream to
+        // report, so the shell chip returns to the honest idle.
+        reportStreamStatus(null);
       },
       cursor: () => lastId,
     };

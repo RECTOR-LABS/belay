@@ -632,7 +632,7 @@ export function LimitsStep() {
           onChange={(event) => patchDraft({ agentKey: event.target.value })}
         />
         <p className="text-micro text-text-muted">
-          Applied after arming — adding the first key is one owner signature.
+          Add keys on /agents after arming — each add is one owner signature.
         </p>
       </div>
       <PlainLanguageLegend />
@@ -687,25 +687,39 @@ export function ConfirmStep({ authority, demo }: { authority?: string; demo?: bo
     let live = true;
     api.rope(ropePolicy).then((fetched) => {
       if (!live) return;
-      setServerRope(fetched.ok ? fetched.data : null);
-      setRopeFailed(!fetched.ok);
+      if (fetched.ok) {
+        setServerRope(fetched.data);
+        setRopeFailed(false);
+      } else {
+        setServerRope(null);
+        // Pre-arming reads are identity-scoped (§6 honest empty): before
+        // arming there is no policy row, so a policy-keyed read 404s
+        // (`reason: "rejected"`, policy_not_found). That 404 is the
+        // expected empty — the draft rope renders, no §7 transport notice.
+        // "Could not be read" is reserved for a read that truly could not
+        // be served (`reason: "transport" | "schema"`, §7 UpstreamFatal).
+        setRopeFailed(fetched.reason === "transport" || fetched.reason === "schema");
+      }
     });
     return () => {
       live = false;
     };
   }, [ropePolicy, dataAttempt]);
 
-  // The what-if ladder's source data (§4 row 2, server-side).
+  // The what-if ladder's source data (§4 row 2, server-side). Keyed to the
+  // same policy the rope read uses — under ?demo=1 the DEMO_POLICY row, a
+  // fresh journey the owner authority (which 404s into the honest empty
+  // until the policy exists).
   useEffect(() => {
-    if (!authority) return;
+    if (!ropePolicy) return;
     let live = true;
-    api.positions(authority).then((fetched) => {
+    api.positions(ropePolicy).then((fetched) => {
       if (live) setPositions(fetched);
     });
     return () => {
       live = false;
     };
-  }, [authority, dataAttempt]);
+  }, [ropePolicy, dataAttempt]);
 
   // A fresh arrival resolves when the stagger's last line finishes
   // (animationend — no timers); the instant-resolve signal above covers
@@ -782,11 +796,15 @@ export function ConfirmStep({ authority, demo }: { authority?: string; demo?: bo
       ? null
       : ({ ...rope, baseline: rope.baseline ?? UNMEASURED_BASELINE } as RopeResponse);
   // The ladder is a required zone of the signature moment (§4 #6), fed by the
-  // §4 row-2 read — the card renders only when that leg succeeded, so a
-  // failed read never renders as a fabricated "No open positions".
-  const positionsFailed = positions !== null && !positions.ok;
-  const positionsLoading = positions === null && authority !== undefined;
-  const cardReady = complete && ropeForCard !== null && positions?.ok === true;
+  // §4 row-2 read — the card renders when that leg succeeded, or when it 404d
+  // as the §6 honest empty (pre-arming, no policy row yet): the card then
+  // renders from the resolved rope with "No open positions" and the CTA
+  // enabled — never a fabricated ladder from absent data, and never the §7
+  // transport notice for the expected pre-arming 404.
+  const positionsEmpty = positions !== null && !positions.ok && positions.reason === "rejected";
+  const positionsFailed = positions !== null && !positions.ok && !positionsEmpty;
+  const positionsLoading = positions === null && ropePolicy !== null;
+  const cardReady = complete && ropeForCard !== null && (positions?.ok === true || positionsEmpty);
 
   return (
     <div className="flex flex-col gap-4">
@@ -812,7 +830,7 @@ export function ConfirmStep({ authority, demo }: { authority?: string; demo?: bo
           */}
           <BeforeYouArm
             rope={ropeForCard}
-            positions={positions.data}
+            positions={positions?.ok === true ? positions.data : []}
             state={resolved ? "assembled" : "resolving"}
             onArm={arm}
             arming={arming}

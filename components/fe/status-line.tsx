@@ -1,6 +1,7 @@
-import { Activity, CircleAlert, Radio } from "lucide-react";
+import { Activity, CircleAlert } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { StreamChip } from "./stream-chip.tsx";
 
 /*
   StatusLine — SPEC-FE §5: `role="status"`, `aria-live="polite"`; carries
@@ -34,12 +35,10 @@ export const GUARDIAN_PROGRAM_STATUS: ProgramStatus = {
 
 export function StatusLine({
   network,
-  stream = "connecting",
   asOf,
   programStatus,
 }: {
   network: "mainnet-fork" | "mainnet";
-  stream?: string;
   asOf?: string;
   programStatus?: ProgramStatus;
 }) {
@@ -52,10 +51,11 @@ export function StatusLine({
       tabIndex={0}
       className="flex h-8 min-w-0 flex-1 items-center gap-3 overflow-x-auto text-label uppercase"
     >
-      <span className="inline-flex shrink-0 items-center gap-1">
-        <Radio aria-hidden className="size-3" />
-        Stream {stream}
-      </span>
+      {/* The stream chip subscribes to the SSE client's shared status store
+          (lib/stream-status.ts): live connected/resuming/offline on routes
+          with an open connection, the honest "idle" on routes without one —
+          never a fabricated "connecting". */}
+      <StreamChip />
       <span className="shrink-0 text-text-muted">As-of {asOf ?? "—"}</span>
       {programStatus ? (
         <>
@@ -98,12 +98,14 @@ export function TopBar({ children }: { children?: ReactNode }) {
         belay
       </Link>
       {children}
-      <button
-        type="button"
-        className="ml-auto h-8 rounded-control border border-border px-3 text-sm transition-opacity duration-150 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-accent"
+      {/* §2: the wallet control is pinned to the top bar on every route — a
+          link to /connect, never a dead button. */}
+      <Link
+        href="/connect"
+        className="ml-auto inline-flex h-8 items-center rounded-control border border-border px-3 text-sm transition-opacity duration-150 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-accent"
       >
         Connect wallet
-      </button>
+      </Link>
     </header>
   );
 }

@@ -34,7 +34,7 @@ const FORK_VERIFY = "fork transaction — verify via the replay manifest";
 // §7 inline failure screen for the arming receipt: refused renders plain
 // words + the typed reason folded into Details + one safe next action;
 // unknown renders the literal word, the signature, the slot — never guessed.
-function ArmingFailed({ receipt }: { receipt: Receipt }) {
+function ArmingFailed({ receipt, network }: { receipt: Receipt; network?: Network }) {
   if (receipt.outcome === "unknown") {
     return (
       <div
@@ -51,7 +51,12 @@ function ArmingFailed({ receipt }: { receipt: Receipt }) {
           <span className="tabular-nums">{receipt.slot}</span>
           <AsOfChip slot={receipt.asOf.slot} at={receipt.asOf.at} />
         </p>
-        <p className="text-micro text-text-muted">{FORK_VERIFY}</p>
+        {/* §8.3: the fork claim is network-scoped, like the EvidenceBody
+            footer — mainnet-fork data points at the replay manifest; any
+            other network (or an unknown one) renders no claim. */}
+        {network === "mainnet-fork" ? (
+          <p className="text-micro text-text-muted">{FORK_VERIFY}</p>
+        ) : null}
       </div>
     );
   }
@@ -199,7 +204,7 @@ export function BeforeYouArm({
             </span>
           </p>
         ) : arming.phase === "failed" ? (
-          <ArmingFailed receipt={arming.receipt} />
+          <ArmingFailed receipt={arming.receipt} network={network} />
         ) : (
           <Button size="lg" onClick={onArm} disabled={resolving}>
             1 transaction · 1 signature

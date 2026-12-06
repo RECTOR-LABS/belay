@@ -21,6 +21,12 @@ import {
 } from "../../components/evidence-drawer.tsx";
 import { BeforeYouArm } from "../../components/before-you-arm.tsx";
 import type { ArmingState } from "../../components/before-you-arm.tsx";
+import { StreamChip } from "../../components/fe/stream-chip.tsx";
+import {
+  reportStreamStatus,
+  streamStatusSnapshot,
+  subscribeStreamStatus,
+} from "../../lib/stream-status.ts";
 import type {
   AsOf,
   PositionItem,
@@ -220,7 +226,7 @@ test("before_you_arm_failed_unknown_renders_unknown_literally", () => {
     phase: "failed",
     receipt: receipt({ outcome: "unknown" }),
   };
-  const el = h(BeforeYouArm, { ...armProps, state: "assembled", arming });
+  const el = h(BeforeYouArm, { ...armProps, network: "mainnet-fork", state: "assembled", arming });
   const t = text(el);
   // §7 outcome: unknown — the literal word, the signature, the slot; never
   // guessed as filled or failed.
@@ -231,6 +237,20 @@ test("before_you_arm_failed_unknown_renders_unknown_literally", () => {
   expect(t).toContain("1234");
   // Fork data: no explorer claim, the replay manifest line instead.
   expect(t).toContain("fork transaction — verify via the replay manifest");
+});
+
+test("before_you_arm_failed_unknown_fork_claim_is_network_scoped", () => {
+  // §8.3: the fork claim rides the network, like the EvidenceBody footer —
+  // an unknown-provenance receipt (no network) renders NO claim, never a
+  // false "fork transaction" instruction.
+  const arming: ArmingState = {
+    phase: "failed",
+    receipt: receipt({ outcome: "unknown" }),
+  };
+  const noNetwork = text(h(BeforeYouArm, { ...armProps, state: "assembled", arming }));
+  expect(noNetwork).not.toContain("fork transaction — verify via the replay manifest");
+  const forked = text(h(BeforeYouArm, { ...armProps, network: "mainnet-fork", state: "assembled", arming }));
+  expect(forked).toContain("fork transaction — verify via the replay manifest");
 });
 
 // --- RopeMeter (SPEC-FE §5; S-10 honesty family; Review Focus #3) -----------
@@ -600,4 +620,32 @@ test("binding_copy_is_verbatim", () => {
   expect(row).toContain("Refused:");
   expect(row).toContain("Reason:");
   expect(row).toContain("Details");
+});
+
+// --- I5 (final-review wave): the shell stream chip is store-fed ---------------
+
+test("status_line_stream_chip_holds_honest_idle_without_a_connection", () => {
+  // The shell StatusLine renders the chip from the shared SSE status store;
+  // with no connection on this route (and in every server render) the honest
+  // idle shows — never the old fabricated "connecting" default. (The chip
+  // inside the real shell is pinned browser-side in 09's demo_6.)
+  const t = text(h(StreamChip));
+  expect(t).toContain("Stream idle");
+  expect(t).not.toContain("connecting");
+});
+
+test("stream_status_store_reports_transitions_and_notifies_subscribers", () => {
+  const seen: (string | null)[] = [];
+  const unsubscribe = subscribeStreamStatus(() => seen.push(streamStatusSnapshot()));
+  reportStreamStatus("connected");
+  expect(streamStatusSnapshot()).toBe("connected");
+  reportStreamStatus("resuming");
+  reportStreamStatus("offline");
+  expect(seen).toEqual(["connected", "resuming", "offline"]);
+  // Closing the connection (the SSE client reports null) is the honest idle
+  // again, and an unsubscribed listener hears nothing more.
+  unsubscribe();
+  reportStreamStatus(null);
+  expect(streamStatusSnapshot()).toBe(null);
+  expect(seen).toEqual(["connected", "resuming", "offline"]);
 });

@@ -312,7 +312,11 @@ test("armed_server_fetch_renders_degraded_then_hydrates", async ({ page, request
   const html = await ssr.text();
   expect(html).toContain("Armed");
   expect(html).toContain("Status unavailable");
-  expect(html).not.toContain("$38");
+  // The rendered markup carries no baked numbers. The RSC flight payload in
+  // the bootstrap scripts is row-id tokens ("$38" is a serialized row
+  // reference, not the lost-today value) — strip scripts so the assert
+  // tests the rendered server HTML, not flight internals.
+  expect(html.replace(/<script[\s\S]*?<\/script>/g, "")).not.toContain("$38");
 
   // Hydration: the client refills from the §4 rows and the live screen assembles.
   await page.goto("/armed");

@@ -383,6 +383,13 @@ test("setup_steps_deep_link_by_step_param", async ({ page }) => {
   );
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Setup — limits");
 
+  // The step-2 agent key routes to the existing /agents surface (the
+  // reworded honest caption — each add is one owner signature there, no
+  // surprise second signature at the arm moment).
+  await expect(
+    page.getByText("Add keys on /agents after arming — each add is one owner signature."),
+  ).toBeVisible();
+
   await page.goto("/setup/confirm?step=3");
   await expect(page.getByRole("navigation", { name: "Setup steps" })).toContainText(
     "Step 3 of 3",
@@ -489,4 +496,41 @@ test("arm_cta_waits_for_the_last_staggered_line", async ({ page }) => {
   expect(await resolveClassOf(0)).not.toContain("animate-in");
   expect(await resolveClassOf(1)).not.toContain("animate-in");
   expect(counters.ropeCalls()).toBeGreaterThanOrEqual(1);
+});
+
+// --- §6 honest empty: pre-arming reads 404 into the empty card -----------------
+
+test("positions_404_pre_arming_renders_honest_empty_card_with_enabled_cta", async ({ page }) => {
+  // Pre-arming there is no policy row, so the policy-keyed positions read
+  // 404s (policy_not_found) — that is the §6 HONEST EMPTY, not a transport
+  // failure: the Before-you-arm card renders with "No open positions" and
+  // the arm CTA enabled, and the §7 "could not be read" notice never does.
+  const counters = await mockApiPlane(page, {
+    rope: ropeFixture,
+    positions: null, // 404 (the mock plane's honest-empty leg)
+  });
+  await page.goto(`/setup/confirm?step=3&authority=${AUTHORITY}&demo=1`);
+
+  await expect(page.getByRole("button", { name: "1 transaction · 1 signature" })).toBeEnabled();
+  await expect(page.getByText("No open positions")).toBeVisible();
+  await expect(page.getByText("The positions could not be read — belay could not reach its data.")).toHaveCount(0);
+  // The read really happened (and 404d) — the empty is the read's honest
+  // result, not a skipped leg.
+  expect(counters.positionsCalls()).toBeGreaterThanOrEqual(1);
+  await expectAsOfAdjacency(page);
+});
+
+test("rope_and_positions_404_pre_arming_render_no_false_transport_notice", async ({ page }) => {
+  // A fresh authority (no demo row, no draft in this session): both keyed
+  // reads 404 pre-arming. Honest empty on both legs — the §7 transport
+  // notices ("could not be read — could not reach its data") are reserved
+  // for transport/schema failures and never render here; the incomplete
+  // rope renders its own honest reason.
+  await mockApiPlane(page, { rope: null, positions: null });
+  await page.goto(`/setup/confirm?step=3&authority=${AUTHORITY}`);
+
+  await expect(page.getByText("The rope could not be read — belay could not reach its data.")).toHaveCount(0);
+  await expect(page.getByText("The positions could not be read — belay could not reach its data.")).toHaveCount(0);
+  await expect(page.getByText("The rope is incomplete")).toBeVisible();
+  await expect(page.getByRole("button", { name: "1 transaction · 1 signature" })).toBeDisabled();
 });
