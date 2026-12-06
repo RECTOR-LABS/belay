@@ -84,7 +84,13 @@ export interface KeeperDeps {
   snapshots: Pick<SnapshotsRepo, "insert" | "latestPreMidnight">;
   tripCloser: TripCloser;
   sweep: SignatureSweep;
-  ingest: { process(update: VenueUpdate, policyPda: string): Promise<IngestResult> };
+  ingest: {
+    process(
+      update: VenueUpdate,
+      policyPda: string,
+      opts?: { fromReconcile?: boolean },
+    ): Promise<IngestResult>;
+  };
   control: ControlClient;
   leader: { isLeader(): boolean };
   clock: Clock;
@@ -250,6 +256,7 @@ export function startKeeper(deps: KeeperDeps): KeeperHandle {
             payload: entry.payload,
           },
           policy.policyPda,
+          { fromReconcile: true }, // chain-truth sweep: the slot guard must not drop gaps (§3 stage 4)
         );
       }
     }

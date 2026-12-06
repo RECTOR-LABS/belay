@@ -26,10 +26,12 @@ import { memStream } from "./helpers/mem-stream.ts";
 import { memControl } from "./helpers/mem-control.ts";
 import { simClock, type Clock } from "../../daemon/clock.ts";
 import { runLeaderElection, type ControlClient, type LeaderHandle } from "../../daemon/leader.ts";
-import { startKeeper, tripDedupeKey, type KeeperPolicy, type SweepEntry, type TripCloser } from "../../daemon/keeper.ts";
+import { RECONCILE_TICK_MS, startKeeper, tripDedupeKey, type KeeperPolicy, type SweepEntry, type TripCloser } from "../../daemon/keeper.ts";
+import { createDaemon, daemonConfigFromEnv } from "../../daemon/index.ts";
 import { startSubscriber, type TrackedPolicy } from "../../daemon/subscriber.ts";
 import type { MarginView, SubscriptionPolicy, VenueAdapter, VenueSnapshot, VenueUpdate } from "../../services/venue/types.ts";
 import type { Receipt } from "../../shared/schemas/api.ts";
+import { LedgerKind } from "../../shared/schemas/enums.ts";
 import type { Db } from "../../db/repos/ledger.ts";
 
 const NETWORK = "mainnet-fork";
@@ -489,6 +491,100 @@ test("crash_mid_trip_close_is_safe", async () => {
   for (const receipt of spy.sent) {
     assert.ok(receipt.signature.length > 0);
     assert.equal(receipt.outcome, "unknown");
+  }
+});
+
+test("reconcile_redrive_repairs_below_cursor_gaps", async () => {
+  // §3 stage 4 / §10 webhook-loss case: an event whose ledger row is ABSENT
+  // while later events advanced the ingest cursor past its slot must land
+  // on the reconcile re-drive — sweep entries come from the CHAIN at
+  // confirmed, so the §7.3 slot guard (a reorg artifact guard) must not
+  // fire; the ledger ON CONFLICT dedupe stays the sole truth arbiter.
+  const { db, clock, control, snapshots } = await keeperSetup();
+  const stream = memStream();
+  const cursors = createCursors(db);
+  const ledgerRepo = createLedger(db);
+  const ingest = createIngest({ db, ledger: ledgerRepo, cursors, stream });
+  const decoded = decodeGuardianEventLine(REFUSAL_DATA_LINE);
+  assert.ok(decoded, "fixture line decodes as a Guardian event");
+  const LOST = "LostSig111111111111111111111111111111111111111";
+  const LATER = "LaterSig2222222222222222222222222222222222222";
+  const frame = (signature: string, slot: number): VenueUpdate => ({
+    channel: "guardian_event",
+    network: "mainnet-fork",
+    freshness: "live",
+    slot,
+    sequenceNumber: 1,
+    at: new Date(NOW).toISOString(),
+    payload: guardianEventPayload(decoded, signature, POLICY),
+  });
+  // A later event commits first and advances the ingest cursor to slot 200.
+  const later = await ingest.process(frame(LATER, 200), POLICY);
+  assert.equal(later.outcome, "written");
+  const keeper = startKeeper({
+    adapter: fakeAdapter(),
+    policies: async () => [keeperPolicy()],
+    snapshots,
+    tripCloser: tripCloserSpy(),
+    sweep: { signatures: async () => [{ signature: LOST, slot: 100, payload: guardianEventPayload(decoded, LOST, POLICY) }] },
+    ingest,
+    control,
+    leader: runLeaderElection({ control, key: LEASE_KEY, identity: "rec", clock }),
+    clock,
+    network: NETWORK,
+  });
+  await clock.advance(0); // settle the lease decision
+  await clock.advance(RECONCILE_TICK_MS); // the reconcile cron re-drives the sweep
+  const refusalIx = LedgerKind.options.indexOf("Refusal");
+  const repaired = await ledgerRepo.byId(`${LOST}:${refusalIx}:Refusal`, NETWORK);
+  assert.ok(repaired !== null, "below-cursor absent row landed via the re-drive");
+  assert.equal(repaired.slot, 100);
+  // The cursor never regresses (A-2); the re-drive is insert-side only.
+  assert.deepEqual(await cursors.get(`ingest:${POLICY}`, "events"), { lastSlot: 200, lastSeq: 0 });
+  const signatures = stream.entries(`events:${POLICY}`).map((e) => e.fields.signature).sort();
+  assert.deepEqual(signatures, [LOST, LATER].sort());
+  await keeper.stop();
+});
+
+test("daemon_wiring_surfaces_job_errors", async () => {
+  // I2: the production factory wiring passes a non-null onError that
+  // records/propagates — asserted through the INJECTED recorder (the
+  // wiring, not the console). A control plane that fails acquisition makes
+  // the election step surface through the same channel, hermetically.
+  const clock = simClock(NOW);
+  const control = memControl(clock);
+  const failingControl: ControlClient = {
+    ...control,
+    async setIfAbsent(key, value, ttlSeconds) {
+      await control.setIfAbsent(key, value, ttlSeconds);
+      throw new Error("redis acquisition failed");
+    },
+  };
+  const recorded: { job: string; err: unknown }[] = [];
+  const previousDbUrl = process.env.DATABASE_URL;
+  // The prod DB pool is constructed lazily (postgres-js connects on first
+  // query) and no query ever runs in this test — no socket is opened.
+  process.env.DATABASE_URL = "postgres://belay:belay@127.0.0.1:5432/belay";
+  try {
+    const cfg = daemonConfigFromEnv({
+      DATABASE_URL: process.env.DATABASE_URL,
+      UPSTASH_REDIS_REST_URL: "https://upstash.invalid",
+      UPSTASH_REDIS_REST_TOKEN: "token",
+      SOLANA_RPC_ENDPOINT: "https://rpc.invalid",
+    });
+    const handle = createDaemon(
+      cfg,
+      { adapter: fakeAdapter(), tripCloser: tripCloserSpy() },
+      { clock, control: failingControl, onJobError: (job, err) => recorded.push({ job, err }) },
+    );
+    await clock.advance(0); // the election step fails and must surface
+    await waitUntil(async () => recorded.length >= 1, "election failure surfaced");
+    assert.equal(recorded[0].job, "leader");
+    assert.ok(recorded[0].err instanceof Error);
+    await handle.stop();
+  } finally {
+    if (previousDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousDbUrl;
   }
 });
 

@@ -97,6 +97,17 @@ export interface DaemonHandle {
   stop(graceMs?: number): Promise<boolean>;
 }
 
+/**
+ * Test/hermetic overrides for createDaemon: the production defaults are the
+ * wall clock, the Upstash control plane and a console error channel.
+ */
+export interface DaemonOptions {
+  clock?: Clock;
+  control?: ControlClient;
+  /** Job-failure sink for keeper/subscriber/election — never null in prod. */
+  onJobError?: (job: string, err: unknown) => void;
+}
+
 function loadPolicies(db: Db, network: string): Promise<KeeperPolicy[]> {
   return (async () => {
     const rows = await db.select().from(policiesTable).where(eq(policiesTable.network, network));
@@ -125,10 +136,15 @@ function trackedPolicies(db: Db, network: string): Promise<TrackedPolicy[]> {
   })();
 }
 
-export function createDaemon(cfg: DaemonConfig, transports: DaemonTransports): DaemonHandle {
-  const clock = systemClock;
+export function createDaemon(cfg: DaemonConfig, transports: DaemonTransports, opts: DaemonOptions = {}): DaemonHandle {
+  const clock = opts.clock ?? systemClock;
+  const reportJobError =
+    opts.onJobError ??
+    ((job: string, err: unknown) => {
+      console.error(`belay-daemon[${cfg.network}]: ${job} failed`, err);
+    });
   const db = getDb(); // binds DATABASE_URL at runtime — never baked (§13)
-  const control = upstashControlClient(cfg.redisUrl, cfg.redisToken);
+  const control = opts.control ?? upstashControlClient(cfg.redisUrl, cfg.redisToken);
   const ingest = createIngest({
     db,
     ledger: createLedger(db),
@@ -139,6 +155,7 @@ export function createDaemon(cfg: DaemonConfig, transports: DaemonTransports): D
     key: `belay:${cfg.network}:daemon:leader`,
     identity: cfg.identity ?? randomUUID(),
     clock,
+    onError: (err) => reportJobError("leader", err),
   });
   const keeper = startKeeper({
     adapter: transports.adapter,
@@ -151,6 +168,7 @@ export function createDaemon(cfg: DaemonConfig, transports: DaemonTransports): D
     leader,
     clock,
     network: cfg.network,
+    onError: (job, err) => reportJobError(job, err),
   });
   const subscriber = startSubscriber({
     adapter: transports.adapter,
@@ -160,6 +178,7 @@ export function createDaemon(cfg: DaemonConfig, transports: DaemonTransports): D
     leader,
     clock,
     network: cfg.network,
+    onError: (err) => reportJobError("subscriber", err),
   });
 
   // Fork-only pusher mount (§9 fork-RPC targeting, G-7): the pusher loads

@@ -210,7 +210,7 @@ export function createIngest(deps: IngestDeps) {
    * Order: slot guard → ledger insert (dedupe truth) → refusal row →
    * stream XADD → cursor advance → after-commit notification.
    */
-  async function process(update: VenueUpdate, policyPda: string): Promise<IngestResult> {
+  async function process(update: VenueUpdate, policyPda: string, opts?: { fromReconcile?: boolean }): Promise<IngestResult> {
     const payload = update.payload as Record<string, unknown>;
     const kind = guardianLedgerKind(String(payload.event ?? ""));
     if (kind === null) return { outcome: "skipped" }; // Unparsed raw: §7.3, never coerced
@@ -265,8 +265,13 @@ export function createIngest(deps: IngestDeps) {
     // §7.3 slot monotonicity guard (A-4), scoped to NEW rows: an unseen
     // older-slot write is dropped before ANY state is touched — ledger,
     // refusal row and stream all stay untouched on a reorged delivery.
+    // The reconcile re-drive (§3 stage 4) opts out: its entries come from
+    // getSignaturesForAddress/getTransaction at confirmed CHAIN truth, not
+    // from a possibly-reorged delivery, so a gap under an advanced cursor
+    // (webhook loss, §10) must LAND here — the ledger ON CONFLICT dedupe
+    // stays the sole arbiter of what is actually new.
     const last = await cursors.get(cur.stream, cur.entity);
-    if (last !== null && update.slot < last.lastSlot) {
+    if (!opts?.fromReconcile && last !== null && update.slot < last.lastSlot) {
       return { outcome: "stale_slot" };
     }
 

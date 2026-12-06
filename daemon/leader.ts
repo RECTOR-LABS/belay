@@ -111,6 +111,8 @@ export interface LeaderDeps {
   leaseTtlMs?: number;
   acquireEveryMs?: number;
   renewEveryMs?: number;
+  /** Receives lease-loop failures (acquisition/renewal/infra) — never silent. */
+  onError?: (err: unknown) => void;
 }
 
 export interface LeaderHandle {
@@ -153,8 +155,11 @@ export function runLeaderElection(deps: LeaderDeps): LeaderHandle {
         lastRenewAt = deps.clock.now();
         notify();
       }
-    } catch {
-      // Infra blips never kill the election loop; the next tick retries.
+    } catch (err) {
+      // Infra blips never kill the election loop; the next tick retries —
+      // but the failure SURFACES (I2: repeated Redis acquisition failures
+      // must be observable, §7.0 paging depends on a signal existing).
+      deps.onError?.(err);
     }
     if (!stopped) cancelTimer = deps.clock.setTimeout(() => step(), acquireEveryMs);
   }
