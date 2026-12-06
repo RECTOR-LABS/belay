@@ -30,6 +30,7 @@ import {
   guardianIdl,
   GUARDIAN_PROGRAM_ID,
   PHOENIX_PROGRAM_ID,
+  buildRevokeTx,
 } from "../../services/tx-build.ts";
 import { Schemas } from "../../shared/schemas/api.ts";
 
@@ -498,6 +499,97 @@ test("submit_receipt_never_fabricates_filled — successful submit is pending/un
   const malformed = await api.ordersSubmit({ policyPda: policyPda(OWNER.publicKey.toBase58()), kind: "order" });
   assert.equal(malformed.status, 400);
   assert.equal(state.submits, submitsBefore);
+});
+
+// --- revoke-control unblock: orders/submit derives policyPda server-side ------
+// The FE armed surface submits {signedTxBase64, policyPda: "", kind: 'revoke'}
+// (StateResponse carries no PDA source, so the FE cannot supply one). The
+// contract here: empty/absent policyPda derives from the signed tx's own
+// Guardian instruction; a supplied value is asserted against the derivation;
+// a non-base58 value stays §8.1(i) validation class.
+
+/** Signs a belt-built revoke tx with the OWNER key exactly like the wallet. */
+async function signedRevokeTxBase64(rpc: TxApiDeps["rpc"], ownerAddr: string): Promise<string> {
+  const built = await buildRevokeTx(rpc, ownerAddr);
+  // Wallet flow: parse the unsigned wire shape, recompile in the signer's own
+  // context (a web3.js round-trip does not preserve the original message
+  // bytes), then sign with the owner key. The API plane never signs.
+  const parsed = Transaction.from(Buffer.from(built.transactionBase64, "base64"));
+  const tx = new Transaction({ feePayer: OWNER.publicKey, recentBlockhash: parsed.recentBlockhash });
+  tx.add(...parsed.instructions);
+  tx.partialSign(OWNER);
+  return tx.serialize().toString("base64");
+}
+
+test("submit_policy_pda_derived_from_signed_tx — empty/absent derives, receipt carries the derived PDA", async () => {
+  const state = freshState();
+  const deps = stubDeps(state);
+  const api = createTxApi(deps);
+  const ownerAddr = OWNER.publicKey.toBase58();
+  const signedTxBase64 = await signedRevokeTxBase64(deps.rpc, ownerAddr);
+
+  // Empty policyPda (the live FE shape) must derive, not 400.
+  const res = await api.ordersSubmit({ signedTxBase64, policyPda: "", kind: "revoke" });
+  assert.equal(res.status, 200, "empty policyPda derives server-side, never a 400");
+  const receipt = Schemas.receipt.parse(await res.json());
+  assert.equal(receipt.outcome, "pending");
+  assert.equal(receipt.kind, "revoke");
+  assert.equal(receipt.policyPda, policyPda(ownerAddr), "receipt records the PDA derived from the signed tx");
+
+  // Absent policyPda (§8's pinned {signedTxBase64} body) derives identically.
+  const absent = await api.ordersSubmit({ signedTxBase64, kind: "revoke" });
+  assert.equal(absent.status, 200);
+  const absentReceipt = Schemas.receipt.parse(await absent.json());
+  assert.equal(absentReceipt.policyPda, policyPda(ownerAddr));
+  assert.equal(state.submits, 2, "both derivable submits reached the edge");
+
+  // No Guardian instruction in the tx + nothing supplied → nothing to derive
+  // from: §8.1(i) validation rejection, the submit edge untouched.
+  const bare = new Transaction({ feePayer: OWNER.publicKey, recentBlockhash: STUB_BLOCKHASH });
+  bare.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }));
+  bare.partialSign(OWNER);
+  const undeclared = await api.ordersSubmit({ signedTxBase64: bare.serialize().toString("base64"), kind: "order" });
+  assert.equal(undeclared.status, 400);
+  assert.equal(state.submits, 2);
+});
+
+test("submit_policy_pda_mismatch_typed_refusal — supplied vs derived asserted, nothing broadcast", async () => {
+  const state = freshState();
+  const deps = stubDeps(state);
+  const api = createTxApi(deps);
+  const ownerAddr = OWNER.publicKey.toBase58();
+  const signedTxBase64 = await signedRevokeTxBase64(deps.rpc, ownerAddr);
+
+  // A valid base58 pubkey that is NOT the policy account the tx targets.
+  const res = await api.ordersSubmit({
+    signedTxBase64,
+    policyPda: policyPda(STRANGER.publicKey.toBase58()),
+    kind: "revoke",
+  });
+  assert.equal(res.status, 200, "§8.1(ii): mismatch is a typed in-body refusal, never a 400");
+  const body = Schemas.ordersBuild.parse(await res.json());
+  assert.ok(!("transactionBase64" in body), "mismatch refuses in-body — nothing built or broadcast");
+  assert.equal(body.outcome, "refused");
+  assert.equal(body.refusalReason, "UnauthorizedAgent");
+  assert.equal(detailOf(body.details, "stage"), "policy_pda_mismatch");
+  assert.equal(detailOf(body.details, "derived"), policyPda(ownerAddr));
+  assert.equal(state.submits, 0, "a mismatched policy binding never reaches the submit edge");
+
+  // Matching supplied PDA: existing gate-script callers stay valid.
+  const ok = await api.ordersSubmit({ signedTxBase64, policyPda: policyPda(ownerAddr), kind: "revoke" });
+  assert.equal(ok.status, 200);
+  const receipt = Schemas.receipt.parse(await ok.json());
+  assert.equal(receipt.policyPda, policyPda(ownerAddr));
+  assert.equal(receipt.outcome, "pending");
+  assert.equal(state.submits, 1);
+});
+
+test("submit_policy_pda_malformed_stays_400 — non-base58 non-empty is §8.1(i) validation", async () => {
+  const state = freshState();
+  const api = createTxApi(stubDeps(state));
+  const res = await api.ordersSubmit({ policyPda: "not-base58!!", kind: "revoke" });
+  assert.equal(res.status, 400);
+  assert.equal(state.submits, 0);
 });
 
 // --- account GET + build guards ------------------------------------------------

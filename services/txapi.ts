@@ -21,6 +21,7 @@ import { PublicKey, Transaction } from "@solana/web3.js";
 import {
   authorityPda,
   decodePolicyAccount,
+  GUARDIAN_PROGRAM_ID,
   heliusRpcClient,
   marketTail,
   traderAccountPda,
@@ -165,9 +166,24 @@ const KillRequest = z.object({
 
 const OrdersSubmitRequest = z.object({
   signedTxBase64: z.string().min(1),
-  // §8.2's fixed receipt requires policyPda + kind; the FE knows both, so the
-  // submit body carries them alongside the §8-pinned signedTxBase64 (recorded).
-  policyPda: PubkeyStr,
+  // §8.2's fixed receipt requires policyPda + kind, but §8's pinned submit
+  // body is just {signedTxBase64} and the FE has no PDA source (StateResponse
+  // carries none). So policyPda is optional here: empty/absent = the service
+  // derives it server-side from the signed tx; a non-empty value must still
+  // be a valid base58 pubkey and is asserted against the derived PDA in the
+  // handler (mismatch → typed refusal, never a bare 400).
+  policyPda: z
+    .string()
+    .optional()
+    .refine((v) => {
+      if (v === undefined || v === "") return true;
+      try {
+        new PublicKey(v);
+        return true;
+      } catch {
+        return false;
+      }
+    }, { message: "must be a valid base58 pubkey" }),
   kind: z.string().min(1),
 });
 
@@ -547,23 +563,52 @@ export function createTxApi(deps: TxApiDeps) {
     /** POST /api/orders/submit — Helius submit edge, §8.2 receipt (never filled). */
     async ordersSubmit(body: unknown): Promise<Response> {
       const parsed = OrdersSubmitRequest.safeParse(body);
-      if (!parsed.success) return badRequest("body must be {signedTxBase64, policyPda, kind}");
+      if (!parsed.success) return badRequest("body must be {signedTxBase64, policyPda?, kind}");
       // Local shape gate before the edge: undecodable bytes / unsigned tx are
       // malformed input (§8.1(i)), never a broadcast attempt.
+      let tx: Transaction;
       let signatureCount: number;
       try {
-        signatureCount = Transaction.from(Buffer.from(parsed.data.signedTxBase64, "base64")).signatures.length;
+        tx = Transaction.from(Buffer.from(parsed.data.signedTxBase64, "base64"));
+        signatureCount = tx.signatures.length;
       } catch {
         return badRequest("signedTxBase64 does not decode as a Solana transaction");
       }
       if (signatureCount === 0) return badRequest("transaction carries no signatures — nothing to broadcast");
+
+      // Server-side policy PDA (revoke-control precedent): the FE has no PDA
+      // source, so empty/absent derives from the tx's own Guardian
+      // instruction — the same program-side derivation the kill path applies
+      // internally via policyPda(owner) — and a supplied value is asserted
+      // against it. Nothing guessed reaches the receipt (§8.1).
+      const derived = policyPdaFromTx(tx);
+      const supplied = parsed.data.policyPda;
+      let resolvedPolicyPda: string;
+      if (supplied !== undefined && supplied !== "") {
+        if (derived !== null && supplied !== derived) {
+          return refusal("UnauthorizedAgent", {
+            stage: "policy_pda_mismatch",
+            supplied,
+            derived,
+            why: "supplied policyPda is not the policy account the signed transaction targets",
+          });
+        }
+        resolvedPolicyPda = supplied;
+      } else if (derived !== null) {
+        resolvedPolicyPda = derived;
+      } else {
+        return badRequest("policyPda is required when the transaction carries no Guardian instruction to derive it from");
+      }
       try {
         const receipt = await submitOrdersTx(deps, {
           signedTxBase64: parsed.data.signedTxBase64,
-          policyPda: parsed.data.policyPda,
+          policyPda: resolvedPolicyPda,
           kind: parsed.data.kind,
           checks: [
             check("signature_present", true, `transaction decodes with ${signatureCount} signature(s)`),
+            ...(supplied !== undefined && supplied !== ""
+              ? []
+              : [check("policy_pda_derived", true, `policy PDA derived from the signed transaction: ${resolvedPolicyPda}`)]),
             check("rpc_accepted", true, "raw transaction accepted by the submit edge (outcome pending until confirmation)"),
           ],
         });
@@ -774,4 +819,23 @@ function rawOrderKind(body: unknown): string | null {
 function rawKind(body: unknown): string | null {
   if (typeof body !== "object" || body === null || !("kind" in body)) return null;
   return typeof body.kind === "string" ? body.kind : null;
+}
+
+/**
+ * Canonical policy PDA for a submitted transaction: every Guardian
+ * instruction pins its policy account at index 1 (the owner at 0) —
+ * create_policy_and_delegate, revoke_delegation, order, kill and the policy
+ * actions all build it as policyPda(owner) inside tx-build. Reading it off
+ * the signed instruction is that same program-side derivation applied to the
+ * bytes the client actually broadcast, so the receipt never trusts a client
+ * claim. null when the tx carries no Guardian instruction.
+ */
+function policyPdaFromTx(tx: Transaction): string | null {
+  for (const ix of tx.instructions) {
+    if (ix.programId.toBase58() === GUARDIAN_PROGRAM_ID) {
+      const policy = ix.keys[1];
+      return policy === undefined ? null : policy.pubkey.toBase58();
+    }
+  }
+  return null;
 }
