@@ -39,11 +39,10 @@ function demoLadderLevels(position: PositionItem): LadderLevel[] {
   ];
 }
 
-export function DemoInstrument({ forced = true }: { forced?: boolean }) {
-  // `forced` is §2 row 1's ?demo=1 URL state. The landing is the public
-  // pre-wallet surface (anti-slop 11), so the demo Guardian renders with or
-  // without the parameter — the prop keeps the URL state wired, not split.
-  void forced;
+export function DemoInstrument() {
+  // §2 row 1's ?demo=1 URL state: the landing is the public pre-wallet
+  // surface (anti-slop 11), so the demo Guardian renders with or without
+  // the parameter — no prop distinguishes them.
   const [rope, setRope] = useState<Fetched<RopeResponse> | null>(null);
   const [positions, setPositions] = useState<Fetched<PositionsResponse> | null>(null);
   const [attempt, setAttempt] = useState(0);

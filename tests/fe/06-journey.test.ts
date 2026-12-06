@@ -263,6 +263,31 @@ test("connect_paste_field_rejects_malformed_address_without_lookup", async ({ pa
   expect(counters.accountCalls()).toBe(0);
 });
 
+test("connect_wallet_cancel_renders_honest_words_without_crash", async ({ page }) => {
+  // A real wallet (Phantom/Backpack) rejects the connect promise when the
+  // user cancels — §7: the failure renders words, the rejection is handled,
+  // no crash, no navigation.
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).solana = {
+      async connect() {
+        throw new Error("User rejected the request.");
+      },
+    };
+  });
+  await page.goto("/connect");
+  // The panel's action shares its accessible name with the top-bar wallet
+  // control — scope to main so the placeholder (banner) is never clicked.
+  await page.getByRole("main").getByRole("button", { name: "Connect wallet" }).click();
+
+  await expect(
+    page.getByText("The wallet did not connect — it may have declined."),
+  ).toBeVisible();
+  expect(page.url()).toContain("/connect");
+  expect(pageErrors).toEqual([]);
+});
+
 // --- §4 row 16: /account/new — build, preflight, sign, submit ------------------
 
 function accountBuildTx() {

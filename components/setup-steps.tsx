@@ -18,7 +18,6 @@ import Link from "next/link";
 import { api } from "../lib/api.ts";
 import type { DelegateRope, Fetched } from "../lib/api.ts";
 import type {
-  DomainRefusal,
   PreflightCheck,
   Receipt,
   RopeResponse,
@@ -320,12 +319,15 @@ const BUILD_REFUSAL_WORDS: Record<string, { words: string; action?: NoticeAction
   },
 };
 
-export function buildRefusalNotice(refusal: DomainRefusal, children?: ReactNode) {
-  const known = BUILD_REFUSAL_WORDS[refusal.refusalReason];
+/** One home for the journey-build refusal words + §7 action (§6 enums).
+ * Reasons outside the journey flows fall back honestly. Children carry the
+ * caller's extra next-step links (e.g. account/new's "continue to setup"). */
+export function buildRefusalNotice(refusalReason: string, children?: ReactNode) {
+  const known = BUILD_REFUSAL_WORDS[refusalReason];
   return (
     <JourneyNotice
       title={known?.words ?? "Refused — the gateway rejected this build."}
-      reason={refusal.refusalReason}
+      reason={refusalReason}
       action={known?.action}
     >
       {children}
@@ -857,17 +859,7 @@ export function ConfirmStep({ authority, demo }: { authority?: string; demo?: bo
         />
       ) : null}
       {checks ? <ChecksTable checks={checks} /> : null}
-      {refusalWords ? (
-        <JourneyNotice
-          title={refusalWords}
-          reason={refusal}
-          action={
-            refusal === "AlreadyDelegated"
-              ? { label: "Open the live screen", href: "/armed" }
-              : undefined
-          }
-        />
-      ) : notice?.title ? (
+      {refusalWords && refusal ? buildRefusalNotice(refusal) : notice?.title ? (
         <JourneyNotice title={notice.title} action={notice.action} />
       ) : null}
       <PlainLanguageLegend />

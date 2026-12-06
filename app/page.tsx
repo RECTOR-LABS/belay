@@ -2,7 +2,8 @@
 // 0:00): the Phoenix rule on screen and sourced, one live demo Guardian
 // (no wallet needed, anti-slop 11), one rope sentence (inside the
 // instrument, from the demo rope), exactly one obvious CTA, and the §7
-// attribution lines. Public, no wallet.
+// attribution lines. Public, no wallet. §2 row 1's ?demo=1 URL state is
+// inherently satisfied: this surface always renders the demo Guardian.
 import Link from "next/link";
 import { DemoInstrument } from "@/components/demo-instrument";
 import { Button } from "@/components/ui/button";
@@ -17,16 +18,7 @@ const LIBRARY_ATTRIBUTION = "UI: shadcn/ui · Radix · Tailwind CSS. Charts: lig
 
 export const metadata = { title: "belay" };
 
-export default async function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
-}) {
-  // §2 row 1 URL state: ?demo=1 forces the demo Guardian. The landing is the
-  // public pre-wallet surface, so the demo Guardian is always what renders;
-  // the parameter is honoured and carried through to the instrument.
-  const params = await searchParams;
-  const demoForced = params.demo === "1";
+export default function Page() {
   return (
     <section className="mx-auto flex w-full max-w-[45rem] flex-col gap-6 px-4 py-8">
       <h1 className="font-grotesk text-h1">The live instrument</h1>
@@ -40,7 +32,7 @@ export default async function Page({
           Sourced: the frozen judge path, verified on the mainnet fork, 2026-12-05.
         </figcaption>
       </figure>
-      <DemoInstrument forced={demoForced} />
+      <DemoInstrument />
       <div>
         <Button asChild size="lg">
           <Link href="/replay">Open the demo</Link>

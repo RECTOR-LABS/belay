@@ -21,13 +21,7 @@ import {
 } from "@/components/setup-steps";
 import { Button } from "@/components/ui/button";
 
-type Notice = { title: string; reason?: string | null };
-
-// Plain words for the row-16 refusal (§6 enum, §7 next action). Other
-// reasons fall back honestly to the generic words.
-const BUILD_WORDS: Record<string, string> = {
-  TraderAccountExists: "A Phoenix trader account already exists for this wallet.",
-};
+type Notice = { title?: string; reason?: string | null };
 
 export default function Page({
   searchParams,
@@ -55,7 +49,7 @@ export default function Page({
       return;
     }
     if ("outcome" in built.data) {
-      setNotice({ title: "", reason: built.data.refusalReason });
+      setNotice({ reason: built.data.refusalReason });
       setRunning(false);
       return;
     }
@@ -97,9 +91,6 @@ export default function Page({
   }
 
   const refusal = notice?.reason ? notice.reason : null;
-  const refusalWords = refusal
-    ? (BUILD_WORDS[refusal] ?? "Refused — the gateway rejected this build.")
-    : null;
 
   return (
     <section className="mx-auto flex w-full max-w-[45rem] flex-col gap-6 px-4 py-8">
@@ -165,28 +156,23 @@ export default function Page({
           ) : null}
         </JourneyReceipt>
       ) : null}
-      {refusalWords ? (
-        <>
-          <JourneyNotice
-            title={refusalWords}
-            reason={refusal}
-            action={refusal === "TraderAccountExists" ? { label: "Preview on /connect", href: "/connect?mode=paste" } : undefined}
-          >
-            {refusal === "TraderAccountExists" ? (
-              <p className="text-sm">
-                Or continue to setup with the existing account —{" "}
-                <Link
-                  href="/setup/rope?step=1"
-                  className="text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
-                >
-                  go to the rope
-                </Link>
-                .
-              </p>
-            ) : null}
-          </JourneyNotice>
-        </>
-      ) : notice ? (
+      {refusal ? (
+        buildRefusalNotice(
+          refusal,
+          refusal === "TraderAccountExists" ? (
+            <p className="text-sm">
+              Or continue to setup with the existing account —{" "}
+              <Link
+                href="/setup/rope?step=1"
+                className="text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                go to the rope
+              </Link>
+              .
+            </p>
+          ) : null,
+        )
+      ) : notice?.title ? (
         <JourneyNotice title={notice.title} />
       ) : null}
     </section>

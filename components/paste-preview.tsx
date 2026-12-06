@@ -157,7 +157,18 @@ export function ConnectPanel({ mode }: { mode: "connect" | "paste" }) {
       );
       return;
     }
-    const connected = (await window.solana.connect()) as { publicKey?: unknown } | undefined;
+    // A routine user cancel or provider error rejects the promise — §7: the
+    // failure renders words (plain, nothing invented about the reason), the
+    // rejection is handled, the screen stays.
+    let connected: { publicKey?: unknown } | undefined;
+    try {
+      connected = (await window.solana.connect()) as { publicKey?: unknown } | undefined;
+    } catch {
+      setWalletNotice(
+        "The wallet did not connect — it may have declined. Try again, or paste an address below.",
+      );
+      return;
+    }
     const publicKey = connected?.publicKey;
     const next =
       publicKey === undefined || publicKey === null ? null : String(publicKey);
