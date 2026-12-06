@@ -44,3 +44,12 @@ Frontend tooling versions, pinned as installed in this worktree (Plan 3).
 | 12 | Errors are words, details folded | component contract tests per SPEC-FE §5 (later task) |
 | 13 | No marketing patterns in the product | route review checklist + snapshot diff (demo-invariant tests, later task) |
 | 14 | One signature moment | design review; "Before you arm" pinned at 0:20–0:50 by the storyboard |
+
+## Plan 3 Task 6 (appended 2026-12-06 — journey screens)
+
+- **New journey components (components/ root, per the dual-home rule):** `demo-instrument.tsx` (the landing's demo Guardian, §4 row-2/3 reads against the seeded demo policy `demo-guardian-fork`, honest §6 explainer on failure), `paste-preview.tsx` (`ConnectPanel` connect-or-paste entry + `PastePreview` read-only §4 row-15 preview), `setup-steps.tsx` (the journey home: step marker, rope draft store, plain-language legend, shared notice/checks/receipt renderers, the wallet-signing bridge, steps 1–3).
+- **Client-fetch deviation (documented):** SPEC-FE §1 prefers server-component initial fetches. The journey screens fetch their §4 rows client-side via `lib/api.ts`. Reason: this worktree's Playwright environment has no Neon/Redis (the §8 route handlers throw at module load without `DATABASE_URL`), and Playwright can only intercept browser-context requests — client fetch is the only testable wiring for the journey rows. Server-rendered structure (headings, step markers, static copy zones) stays in the server pages; 01-routes' closed route table is untouched.
+- **Wallet bridge:** the injected provider surface (`window.solana`, declared in `components/setup-steps.tsx`) signs the build responses; `@solana/web3.js` (already a dependency) is lazy-loaded only on the sign path. F-3's kit-signer/no-adapter decision holds; the wallet matrix test remains FV-2 (Day-1 gate).
+- **Setup URL state beyond the §2 column:** the journey carries `?authority=` (session identity — F-4 memory-only on /connect, URL-carried into /account/new and /setup/confirm) and `?demo=1` (demo-policy context on /setup/confirm) alongside the pinned `?step=` deep links. The §2 column is not exhaustive; identity has no server session to live in.
+- **Anti-slop 10/11 checks landed here:** `no_wallet_landing_renders_demo_instrument` (rule 11) and the landing copy assertions (rule 10) now live in `tests/fe/06-journey.test.ts`.
+- **New gates:** `tests/fe/06-journey.test.ts` (8 Playwright browser tests; API plane mocked per test). Suite at close: 99/99, `tsc --noEmit` 0, `npm run lint` 0.
