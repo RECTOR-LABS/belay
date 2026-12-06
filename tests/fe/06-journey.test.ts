@@ -438,3 +438,55 @@ test("setup_cta_disabled_with_reason", async ({ page }) => {
   await expect(page.getByText("No owner wallet yet")).toBeVisible();
   await expect(page.getByRole("link", { name: "Connect or paste an address" })).toBeVisible();
 });
+
+test("arm_cta_waits_for_the_last_staggered_line", async ({ page }) => {
+  const counters = await mockApiPlane(page, {
+    rope: ropeFixture,
+    positions: positionsFixture,
+  });
+  // Freeze every animation so no real animationend fires during the test —
+  // the stagger is driven by synthetic ends dispatched per line below.
+  await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = "li { animation-play-state: paused !important; }";
+      document.head.appendChild(style);
+    });
+  });
+  // Fresh arrival (navigate, not reload): the stagger runs, CTA inert.
+  await page.goto(`/setup/confirm?step=3&authority=${AUTHORITY}&demo=1`);
+  const cta = page.getByRole("button", { name: "1 transaction · 1 signature" });
+  await expect(cta).toBeDisabled();
+
+  // Mid-stagger: three rope lines, still carrying the resolve animation.
+  const lineCount = await page.evaluate(
+    () => document.querySelectorAll("main ul li").length,
+  );
+  expect(lineCount).toBe(3);
+  const resolveClassOf = (index: number) =>
+    page.evaluate(
+      (i) => document.querySelectorAll("main ul li")[i].className,
+      index,
+    );
+  expect(await resolveClassOf(1)).toContain("animate-in");
+  expect(await resolveClassOf(2)).toContain("animate-in");
+
+  // The FIRST line's end must not flip to assembled (animationend bubbles).
+  await page.evaluate(() => {
+    document
+      .querySelectorAll("main ul li")
+      [0].dispatchEvent(new Event("animationend", { bubbles: true }));
+  });
+  await expect(cta).toBeDisabled();
+  expect(await resolveClassOf(1)).toContain("animate-in");
+
+  // The LAST line's end is the resolve completion: assembled, static.
+  await page.evaluate(() => {
+    const lis = document.querySelectorAll("main ul li");
+    lis[lis.length - 1].dispatchEvent(new Event("animationend", { bubbles: true }));
+  });
+  await expect(cta).toBeEnabled();
+  expect(await resolveClassOf(0)).not.toContain("animate-in");
+  expect(await resolveClassOf(1)).not.toContain("animate-in");
+  expect(counters.ropeCalls()).toBeGreaterThanOrEqual(1);
+});

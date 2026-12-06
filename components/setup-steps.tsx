@@ -789,7 +789,12 @@ export function ConfirmStep({ authority, demo }: { authority?: string; demo?: bo
       {cardReady ? (
         <div
           className="flex flex-col gap-4"
-          onAnimationEnd={() => setStaggerDone(true)}
+          onAnimationEnd={(event) => {
+            // §1a: the assembled flip waits for the LAST staggered rope line.
+            // animationend bubbles from every <li>, so discriminate by target.
+            const lines = event.currentTarget.querySelectorAll("li");
+            if (event.target === lines[lines.length - 1]) setStaggerDone(true);
+          }}
         >
           {/*
             BeforeYouArm (T5) renders the rope lines, the keeps-losing line,
