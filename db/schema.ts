@@ -155,7 +155,7 @@ export const cursors = pgTable(
 export const deliveries = pgTable("deliveries", {
   channel: text("channel").notNull(),
   messageId: text("message_id").notNull(),
-  dedupeKey: text("dedupe_key").notNull().unique(), // (rule, event_id)
+  dedupeKey: text("dedupe_key").notNull().unique(), // ${network}:${channel}:${rule}:${eventId} (deliveryKey, db/repos/delivery.ts)
   state: text("state").notNull(), // pending | sent | delivered | failed
   sentAt: timestamp("sent_at", { withTimezone: true }),
   acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
