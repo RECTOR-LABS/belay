@@ -93,7 +93,13 @@ export class PhoenixApiAdapter implements VenueAdapter {
     if (!snapshot || snapshot.slot === undefined) {
       throw new VenueReadStale("phoenix REST margin read unavailable; refusing to fabricate");
     }
-    const body = TraderStateBody.safeParse(snapshot.payload);
+    // snapshot() wraps the REST body as {policy, state} (final-review routed
+    // ruling 1): parse the WRAPPED state, falling back to the raw body for
+    // callers whose snapshot.payload is unwrapped. Parsing the envelope for a
+    // top-level `margin` always failed, leaving mainnet-mode margin reads
+    // permanently VenueReadStale (the success arm never covered).
+    const envelope = z.object({ state: z.unknown() }).loose().safeParse(snapshot.payload);
+    const body = TraderStateBody.safeParse(envelope.success ? envelope.data.state : snapshot.payload);
     if (!body.success) {
       throw new VenueReadStale("phoenix REST margin body out of recorded shape; refusing to fabricate");
     }

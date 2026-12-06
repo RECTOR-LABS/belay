@@ -507,19 +507,37 @@ test("phoenix_margin_view_refuses_to_fabricate — absent slot, dead REST, out-o
     (err: unknown) => err instanceof VenueReadStale && /out of recorded shape/.test(err.message),
   );
 
-  // CONCERN recorded (not pinned as contract): even a wire payload with a
-  // numeric margin is refused, because snapshot() wraps the REST body as
-  // {policy, state} while marginView parses the ENVELOPE for a top-level
-  // `margin`. The mainnet margin leg therefore always refuses today — the
-  // keeper on mainnet mode would see VenueReadStale, never a fabricated
-  // value (fail-safe direction, but the success arm is unreachable).
-  const wired = new PhoenixApiAdapter({
+  // ROUTED RULING 1 (final review): the wrap-shape parse is the FIXED
+  // contract — snapshot() wraps the REST body as {policy, state} and
+  // marginView parses the WRAPPED state (the old envelope-parse always
+  // failed, leaving mainnet-mode margin permanently VenueReadStale with the
+  // success arm uncovered). Covered for the exact wrap shape below.
+});
+
+test("phoenix_margin_view_parses_the_wrapped_state — snapshot {policy,state} envelope yields the venue margin", async () => {
+  // The real wrap shape: snapshot() stores {policy, state: <REST body>};
+  // marginView must read state.margin (routed ruling 1 covering test).
+  const adapter = new PhoenixApiAdapter({
     feed: replayFeed([]),
     rest: async () => ({ slot: 310_000_014, sequenceNumber: 6, payload: { margin: 100_00 } }),
     nowMs: () => BASE_MS,
   });
+  const view = await adapter.marginView(POLICY);
+  assert.equal(view.equityUsdCents, 100_00);
+  assert.equal(view.slot, 310_000_014);
+  assert.equal(view.source, "phoenix_rest");
+  assert.equal(view.freshness, "live");
+  assert.equal(view.network, "mainnet");
+
+  // An envelope WITHOUT a parseable state margin still refuses — the fix
+  // never loosens the body-shape gate, only points it at the right layer.
+  const malformed = new PhoenixApiAdapter({
+    feed: replayFeed([]),
+    rest: async () => ({ slot: 1, payload: { margin: "not-a-number" } }),
+    nowMs: () => BASE_MS,
+  });
   await assert.rejects(
-    wired.marginView(POLICY),
+    malformed.marginView(POLICY),
     (err: unknown) => err instanceof VenueReadStale && /out of recorded shape/.test(err.message),
   );
 });
