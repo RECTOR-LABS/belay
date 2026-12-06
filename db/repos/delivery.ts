@@ -62,9 +62,14 @@ export interface DeliveryRepo {
   byKey(dedupeKey: string, network?: string): Promise<DeliveryRow | null>;
 }
 
-/** The (rule, event_id) §9 dedupe key, channel-scoped for §4 uniqueness. */
-export function deliveryKey(channel: string, rule: string, eventId: string): string {
-  return `${channel}:${rule}:${eventId}`;
+/**
+ * The (rule, event_id) §9 dedupe key, channel-scoped for §4 uniqueness and
+ * network-scoped because ledger identity is unique per network (§9
+ * fork-RPC targeting: the fork replays mainnet txs, so the same event_id
+ * legitimately exists on both networks — one delivery per network).
+ */
+export function deliveryKey(network: string, channel: string, rule: string, eventId: string): string {
+  return `${network}:${channel}:${rule}:${eventId}`;
 }
 
 function toRow(r: typeof deliveries.$inferSelect): DeliveryRow {
@@ -83,7 +88,8 @@ function toRow(r: typeof deliveries.$inferSelect): DeliveryRow {
 export function createDelivery(db: DeliveryDb): DeliveryRepo {
   return {
     async claim(input: DeliveryClaimInput) {
-      const dedupeKey = deliveryKey(input.channel, input.rule, input.eventId);
+      const network = input.network ?? DEFAULT_NETWORK;
+      const dedupeKey = deliveryKey(network, input.channel, input.rule, input.eventId);
       const inserted = await db
         .insert(deliveries)
         .values({
@@ -92,7 +98,7 @@ export function createDelivery(db: DeliveryDb): DeliveryRepo {
           dedupeKey,
           state: "pending",
           slot: input.slot ?? null,
-          network: input.network ?? DEFAULT_NETWORK,
+          network,
         })
         .onConflictDoNothing()
         .returning();

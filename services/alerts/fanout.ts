@@ -245,7 +245,7 @@ export function createFanout(deps: FanoutDeps) {
       const pending = new Set<string>(); // claimed+attempted within this run
       for (const draft of drafts) {
         for (const binding of deps.sinks) {
-          const key = deliveryKey(binding.channel, draft.rule, draft.eventId);
+          const key = deliveryKey(network, binding.channel, draft.rule, draft.eventId);
           const { inserted } = await delivery.claim({
             channel: binding.channel,
             rule: draft.rule,
@@ -261,11 +261,13 @@ export function createFanout(deps: FanoutDeps) {
       }
 
       // Retry pass: due pending receipts whose draft this batch re-derives.
+      // Keys mirror claim's network-scoped composition — a fork row must
+      // never be matched (or fed) by a mainnet run, and vice versa.
       const now = clock.now();
       const byKey = new Map<string, { draft: AlertDraft; binding: AlertSinkBinding }>();
       for (const draft of drafts) {
         for (const binding of deps.sinks) {
-          byKey.set(deliveryKey(binding.channel, draft.rule, draft.eventId), { draft, binding });
+          byKey.set(deliveryKey(network, binding.channel, draft.rule, draft.eventId), { draft, binding });
         }
       }
       for (const row of await delivery.pendingDue(network)) {

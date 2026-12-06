@@ -298,7 +298,7 @@ test("dedupe_key_prevents_double_alert", async () => {
   assert.equal(messages.length, 1, "exactly one sink send per channel");
   const rows = await db.select().from(deliveries);
   assert.equal(rows.length, 1, "exactly one delivery row");
-  assert.equal(rows[0].dedupeKey, "discord:refusal:sig1:2:Refusal");
+  assert.equal(rows[0].dedupeKey, "mainnet-fork:discord:refusal:sig1:2:Refusal");
   assert.equal(rows[0].channel, "discord");
   assert.equal(rows[0].state, "sent");
   assert.equal(rows[0].messageId, "m-1");
@@ -327,8 +327,8 @@ test("dedupe_key_prevents_double_alert", async () => {
   assert.deepEqual(
     rows2.map((r) => r.dedupeKey).sort(),
     [
-      deliveryKey("discord", "refusal", "sig1:2:Refusal"),
-      deliveryKey("telegram", "refusal", "sig1:2:Refusal"),
+      deliveryKey(NETWORK, "discord", "refusal", "sig1:2:Refusal"),
+      deliveryKey(NETWORK, "telegram", "refusal", "sig1:2:Refusal"),
     ],
   );
 });
@@ -429,7 +429,7 @@ test("delivery_repo_state_machine_is_one_way", async () => {
     network: NETWORK,
   });
   assert.equal(inserted, true);
-  const key = deliveryKey("telegram", "trip", "evt-1");
+  const key = deliveryKey(NETWORK, "telegram", "trip", "evt-1");
   assert.equal(await delivery.acknowledge(key, NETWORK), false, "cannot ack before sent");
   assert.equal(await delivery.markSent(key, "tg-1", NETWORK), true);
   assert.equal(await delivery.markSent(key, "tg-1", NETWORK), false, "sent is terminal for markSent");
@@ -478,4 +478,24 @@ test("ack_threads_row_network_through_markSent", async () => {
   assert.equal(forkRows[0].state, "sent");
   assert.equal(forkRows[0].network, "mainnet-fork");
   assert.equal(fork.messages.length, 1);
+});
+
+test("dedupe_key_scopes_by_network", async () => {
+  // §9: (signature, ix) identity is unique PER NETWORK — the fork replays
+  // mainnet txs, so the same event_id legitimately exists on both networks.
+  // The delivery dedupe key must carry the network, or a fork row silently
+  // suppresses the mainnet claim (and pendingDue("mainnet") never sees the
+  // fork row): an alert dropped on one network, §10 permanent event loss.
+  const db = await freshDb();
+  const delivery = createDelivery(db);
+  const fork = await delivery.claim({ channel: "discord", rule: "refusal", eventId: "sigX:2:Refusal", slot: 5, network: "mainnet-fork" });
+  const main = await delivery.claim({ channel: "discord", rule: "refusal", eventId: "sigX:2:Refusal", slot: 5, network: "mainnet" });
+  assert.equal(fork.inserted, true);
+  assert.equal(main.inserted, true, "mainnet claim is not suppressed by the fork row");
+  assert.notEqual(fork.dedupeKey, main.dedupeKey);
+  const rows = await db.select().from(deliveries);
+  assert.equal(rows.length, 2);
+  // Same-network redelivery still no-ops (§9 at-least-once ⇒ one receipt).
+  const again = await delivery.claim({ channel: "discord", rule: "refusal", eventId: "sigX:2:Refusal", slot: 5, network: "mainnet-fork" });
+  assert.equal(again.inserted, false);
 });
