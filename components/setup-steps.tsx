@@ -16,6 +16,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { api } from "../lib/api.ts";
+import { NO_WALLET_MESSAGE } from "../lib/owner-actions.ts";
 import type { DelegateRope, Fetched } from "../lib/api.ts";
 import type {
   PreflightCheck,
@@ -56,10 +57,8 @@ export const AUTO_CLOSE_OFF_CAPTION =
 export const AUTO_CLOSE_ON_CAPTION =
   "When ON, a reduce-only market close may fire at the limit on-chain — gaps and halts can land beyond the limit.";
 // Binding copy — SPEC-UIUX §4 #6 zone table and §11, never re-worded. The
-// no-wallet line is the wallet bridge's honest failure (lib/owner-actions
-// reuses it — one home for the message).
-export const NO_WALLET_MESSAGE =
-  "No Solana wallet is connected — connect one on /connect to sign.";
+// no-wallet line's single home is lib/owner-actions.ts (the wallet-bridge
+// failure words; imported below).
 
 export interface NoticeAction {
   label: string;

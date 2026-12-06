@@ -601,3 +601,34 @@ test("rescue_receipt_renders_landed_without_the_waiting_line", async ({ page }) 
   await expect(page.getByText("Landed at slot")).toBeVisible({ timeout: 15000 });
   await expect(page.getByText("Rescue requested — waiting to land")).toHaveCount(0);
 });
+
+// --- owner identity: injected wallets expose PublicKey objects ----------------
+
+test("connect_owner_normalizes_public_key_object", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).solana = {
+      // Standard injected wallets expose a PublicKey OBJECT, not a string —
+      // the owner session must normalize it, never guess.
+      async connect() {
+        return { publicKey: { toString: () => "4Nd1mBQtrMJVYVfKf2PJy9NZ8Z1tA9cWRmAThuMt3wfq" } };
+      },
+      async signMessage() {
+        return new Uint8Array(64).fill(9);
+      },
+    };
+  });
+  await mockApiPlane(page.context(), { policy: receiptFixture("addAgent") });
+  let ownerInBody: string | null | undefined;
+  await page.context().route("**/api/policy", async (route) => {
+    const body = route.request().postDataJSON() as { owner?: unknown };
+    ownerInBody = typeof body.owner === "string" ? body.owner : null;
+    return route.fulfill({ json: receiptFixture("addAgent") });
+  });
+
+  await page.goto("/agents");
+  await page.getByLabel("Agent key").fill(AGENT_KEY);
+  await page.getByRole("button", { name: "Add agent" }).click();
+
+  await expect(page.getByText("Filled")).toBeVisible({ timeout: 15000 });
+  await expect.poll(() => ownerInBody, { timeout: 15000 }).toBe(AUTHORITY);
+});

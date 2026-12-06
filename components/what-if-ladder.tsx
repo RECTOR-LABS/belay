@@ -17,11 +17,12 @@ export interface LadderLevel {
 /**
  * The ladder's level projection from one §4-row-2 position row — the single
  * home for every surface that renders a what-if ladder (BeforeYouArm, the
- * landing instrument, /armed). §5's full ladder is entry → mark → the
- * limit's price level → venue liquidation; the §8 positions response carries
- * no mark price and no limit price level, so those rows join only when the
- * endpoint grows the fields — never derived client-side (SPEC-FE §1: the
- * client renders parsed values, the API grows the field).
+ * landing instrument, /armed). What the §8 positions feed actually carries
+ * renders here: entry plus the two liquidation reads. §5's mark and
+ * limit-price levels need fields the endpoint does not define (§8 growth
+ * flagged in docs/VERSIONS-FE.md) — they join when the wire carries them,
+ * never derived client-side (SPEC-FE §1: the client renders parsed values,
+ * the API grows the field).
  */
 export function positionLadderLevels(position: PositionItem): LadderLevel[] {
   return [
@@ -42,10 +43,11 @@ export function positionLadderLevels(position: PositionItem): LadderLevel[] {
   ];
 }
 
-// WhatIfLadder — SPEC-FE §5: entry → mark → limit price level → venue
-// liquidation, each with as-of; computed rows carry the Modelled chip. A
-// ladder visually, a table in the DOM (SPEC-UIUX §8), with per-row source
-// chips (Venue / belay) and a caption.
+// WhatIfLadder — SPEC-FE §5: the what-if ladder renders its fed levels each
+// with as-of; computed rows carry the Modelled chip. A ladder visually, a
+// table in the DOM (SPEC-UIUX §8), with per-row source chips (Venue / belay)
+// and a caption. The wire-fed level set is positionLadderLevels's (the mark
+// and limit-price levels await the §8 positions fields).
 export function WhatIfLadder({
   market,
   levels,

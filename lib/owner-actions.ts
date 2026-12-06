@@ -11,7 +11,11 @@
 // bundle; here: no server code in the client graph at all). The two MUST
 // stay byte-identical; txapi is the authority, this file the mirror. Flagged
 // in the task report as a follow-up consolidation item (one shared home).
-import { NO_WALLET_MESSAGE } from "../components/setup-steps.tsx";
+// The wallet bridge's honest failure words — one home (lib, so the client
+// graph never imports a component module for a string; words unchanged from
+// their original setup-steps home).
+export const NO_WALLET_MESSAGE =
+  "No Solana wallet is connected — connect one on /connect to sign.";
 
 /** Stable-key canonical JSON (services/txapi.ts canonicalJson) — object
  * keys sort lexicographically, arrays keep order. Only the owner-action
@@ -95,12 +99,21 @@ export async function signOwnerMessage(message: string): Promise<string> {
 
 /**
  * The owner address for owner-signed bodies: the connected wallet session's
- * public key. Returns null when no provider session exists — the caller
- * renders the honest no-owner state, never a guessed address.
+ * public key. Injected providers expose either a base58 string or a
+ * PublicKey object — normalized once at entry, never guessed. Returns null
+ * when no provider session exists or the key is unusable — the caller
+ * renders the honest no-owner state.
  */
 export async function connectOwner(): Promise<string | null> {
   const wallet = provider();
   if (!wallet) return null;
   const session = (await wallet.connect()) as { publicKey?: unknown };
-  return typeof session?.publicKey === "string" ? session.publicKey : null;
+  const key = session?.publicKey;
+  if (typeof key === "string" && key !== "") return key;
+  if (key !== null && typeof key === "object" && typeof (key as { toString?: unknown }).toString === "function") {
+    const normalized = (key as { toString(): string }).toString();
+    // A bare object's toString lies ("[object Object]") — that is no address.
+    return normalized !== "" && normalized !== "[object Object]" ? normalized : null;
+  }
+  return null;
 }

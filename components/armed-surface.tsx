@@ -18,6 +18,7 @@ import type { StreamEvent } from "../lib/store.ts";
 import { sse } from "../lib/sse.ts";
 import type { StreamStatus } from "../lib/sse.ts";
 import {
+  NO_WALLET_MESSAGE,
   canonicalKillMessage,
   canonicalPolicyMessage,
   canonicalRescueMessage,
@@ -34,7 +35,7 @@ import type {
 } from "../shared/schemas/api.ts";
 import type { EventsEnvelope } from "../shared/schemas/events.ts";
 import { AGENT_SCOPED, ARMING_STATUS } from "./before-you-arm.tsx";
-import { AUTO_CLOSE_ON_CAPTION, NO_WALLET_MESSAGE, PlainLanguageLegend, RopeSentence, TransportNotice, signTransactionBase64 } from "./setup-steps.tsx";
+import { AUTO_CLOSE_ON_CAPTION, PlainLanguageLegend, RopeSentence, TransportNotice, signTransactionBase64 } from "./setup-steps.tsx";
 import { ActivityLog } from "./activity-log.tsx";
 import { AsOfChip } from "./as-of-chip.tsx";
 import { ForkChip } from "./fork-chip.tsx";

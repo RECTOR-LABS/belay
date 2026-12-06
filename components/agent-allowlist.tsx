@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api.ts";
 import type { Fetched } from "../lib/api.ts";
 import {
+  NO_WALLET_MESSAGE,
   canonicalPolicyMessage,
   connectOwner,
   issuedAtNow,
@@ -17,7 +18,7 @@ import {
 } from "../lib/owner-actions.ts";
 import type { Receipt, RefusalItem, RefusalsResponse } from "../shared/schemas/api.ts";
 import type { EventsEnvelope } from "../shared/schemas/events.ts";
-import { NO_WALLET_MESSAGE, JourneyNotice } from "./setup-steps.tsx";
+import { JourneyNotice } from "./setup-steps.tsx";
 import { AsOfChip } from "./as-of-chip.tsx";
 import type { Network } from "./fork-chip.tsx";
 import { refusalCopy } from "./refusal-row.tsx";
