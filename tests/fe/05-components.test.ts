@@ -199,6 +199,22 @@ test("before_you_arm_failed_refused_renders_section7_inline", () => {
   expect(t).toContain("Sign DelegateTrader again (1 signature)");
 });
 
+test("before_you_arm_failed_refused_without_reason_renders_no_default", () => {
+  // §8.3: never a default answer — a refused receipt whose refusalReason is
+  // null renders honestly: no invented enum, no safe-next-action line.
+  const arming: ArmingState = {
+    phase: "failed",
+    receipt: receipt({ outcome: "refused", refusalReason: null }),
+  };
+  const el = h(BeforeYouArm, { ...armProps, state: "assembled", arming });
+  const t = text(el);
+  expect(t).toContain("Refused — the receipt carries no typed reason.");
+  expect(t).not.toContain("ConditionNotMet");
+  expect(t).not.toContain("Reason:");
+  expect(t).toMatch(/sig-\d+/);
+  expect(renderToStaticMarkup(el)).toContain('role="alert"');
+});
+
 test("before_you_arm_failed_unknown_renders_unknown_literally", () => {
   const arming: ArmingState = {
     phase: "failed",

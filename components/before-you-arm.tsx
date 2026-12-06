@@ -77,8 +77,23 @@ function ArmingFailed({ receipt }: { receipt: Receipt }) {
       </div>
     );
   }
-  // §8.2: a refused receipt always carries its typed reason.
-  const { words, action } = refusalCopy(receipt.refusalReason ?? "ConditionNotMet");
+  // §8.2: a refused receipt normally carries its typed reason — but §8.3
+  // forbids a default answer when it does not: no invented enum, no action.
+  const reason = receipt.refusalReason;
+  if (reason === null) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-col gap-1 rounded-card border border-risk-high/40 bg-surface p-3"
+      >
+        <p className="text-sm">Refused — the receipt carries no typed reason.</p>
+        <p className="mt-1 font-mono text-micro break-all text-text-muted">
+          Signature {receipt.signature}
+        </p>
+      </div>
+    );
+  }
+  const { words, action } = refusalCopy(reason);
   return (
     <div
       role="alert"
