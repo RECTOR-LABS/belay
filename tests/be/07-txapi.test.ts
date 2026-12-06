@@ -35,6 +35,16 @@ import {
 } from "../../services/order-intent.ts";
 import { UpstreamSubmitError } from "../../services/tx-submit.ts";
 import { centsOf } from "../../shared/usd.ts";
+import {
+  ACTIVE_TRADER_BUFFER,
+  EXCHANGE_PROGRAM,
+  GLOBAL_CONFIGURATION,
+  GLOBAL_TRADER_INDEX,
+  LOG_AUTHORITY,
+  PERP_ASSET_MAP,
+  SOL_PERP_MARKET,
+  SOL_SPLINE,
+} from "../../shared/registry.ts"; // fork production snapshot (I-1 re-pin)
 import { RpcUnavailable } from "../../services/tx-build.ts";
 import {
   policyPda,
@@ -44,7 +54,16 @@ import {
   guardianIdl,
   GUARDIAN_PROGRAM_ID,
   PHOENIX_PROGRAM_ID,
+  HAWKEYE_PROGRAM_ID,
   buildRevokeTx,
+  buildDelegateTx,
+  buildOrderTx,
+  buildCloseTx,
+  buildKillTx,
+  buildPolicyActionTx,
+  buildAccountTx,
+  marketTail,
+  type RpcClient,
 } from "../../services/tx-build.ts";
 import { Schemas } from "../../shared/schemas/api.ts";
 
@@ -55,8 +74,6 @@ function seededKeypair(seed: string): Keypair {
 const OWNER = seededKeypair("belay-t7-owner");
 const AGENT = seededKeypair("belay-t7-agent");
 const STRANGER = seededKeypair("belay-t7-stranger");
-
-const SOL_MARKET = "CByKdU5zCv8Z6Wf99nv7AbfXiLk1fCptyhAkq7cTJgAD"; // fixture SOL-PERP orderbook
 const NOW_MS = Date.parse("2026-12-06T12:00:00.000Z");
 const NOW = NOW_MS / 1000;
 
@@ -93,7 +110,7 @@ function policyData(opts: {
   buf.writeUInt16LE(500, 59); // max_slippage_bp
   buf.writeUInt8(0, 61); // auto_close off (O-3)
   buf.writeUInt8(TRIP_STATE_TAG[opts.tripState ?? "armed"], 62);
-  const markets = opts.markets ?? [new PublicKey(SOL_MARKET)];
+  const markets = opts.markets ?? [new PublicKey(SOL_PERP_MARKET)];
   markets.forEach((m, i) => buf.set(m.toBytes(), 63 + 32 * i));
   buf.writeUInt8(markets.length, 319);
   opts.agents.forEach((a, i) => buf.set(a.toBytes(), 320 + 32 * i));
@@ -1469,4 +1486,81 @@ test("cents_of_unit_edges — float-exactness boundary throws on drift and non-f
   assert.throws(() => centsOf(Number.NaN), /must be a 2-decimal USD amount/);
   assert.equal(centsOf(19.99), 1999);
   assert.equal(centsOf(0.29), 29);
+});
+
+// --- pinned: final-review I-1 fix wave ----------------------------------------
+test("every_built_tx_speaks_the_fork_production_registry — account sets stay inside the cloned snapshot", async () => {
+  // I-1: the API market registry is the FORK PRODUCTION snapshot
+  // (shared/registry.ts, the clone-accounts.sh values) — never the rise SDK
+  // LOCALNET fixture, whose orderbook/perp-asset-map accounts do not exist
+  // on the mainnet-clone fork (the first missing-account read aborts the tx,
+  // so a fixture-built order can never land through the §8 plane). Asserted
+  // against the PINNED CONSTANTS — no live RPC in this test.
+  const tail = marketTail("SOL-PERP");
+  assert.ok(tail, "SOL-PERP resolves from the fork registry");
+  assert.equal(tail.orderbook, SOL_PERP_MARKET, "orderbook is the fork-cloned production market");
+  assert.equal(tail.spline, SOL_SPLINE, "spline is the fork-cloned production spline");
+  assert.equal(marketTail("SOL")?.orderbook, SOL_PERP_MARKET, "the bare symbol resolves too");
+  assert.equal(marketTail("BTC-PERP"), null, "unregistered symbols stay unknown");
+
+  const ownerAddr = OWNER.publicKey.toBase58();
+  const rpc: RpcClient = {
+    async getLatestBlockhash() {
+      return { blockhash: STUB_BLOCKHASH, lastValidBlockHeight: 310_000_300 };
+    },
+    async getAccountInfoBase64() {
+      return null; // builders here need no guard reads
+    },
+  };
+  const rope = { maxLeverage: 5, markets: ["SOL-PERP"], dailyLossLimitUsd: 500, maxSlippageBp: 500, autoCloseEnabled: false };
+  const built = await Promise.all([
+    buildDelegateTx(rpc, ownerAddr, rope, [tail]),
+    buildRevokeTx(rpc, ownerAddr),
+    buildOrderTx(rpc, ownerAddr, { owner: ownerAddr, market: tail, side: "Long", kind: "market", limitPriceBp: null, notionalUsdCents: 1000 }),
+    buildCloseTx(rpc, ownerAddr, ownerAddr, { market: tail, maxSlippageBpOverride: null }),
+    buildKillTx(rpc, ownerAddr),
+    buildPolicyActionTx(rpc, ownerAddr, { action: "setLimits", limits: { rope, markets: [tail] } }),
+    buildPolicyActionTx(rpc, ownerAddr, { action: "rearm" }),
+    buildAccountTx(rpc, ownerAddr),
+  ]);
+
+  // Every account (and program id) each built tx references must be
+  // fork-present: the pinned cloned snapshot, the owner's derived PDAs, the
+  // signer, or the always-present system/compute-budget program ids.
+  const forkPresent = new Set([
+    SOL_PERP_MARKET,
+    SOL_SPLINE,
+    PERP_ASSET_MAP,
+    GLOBAL_CONFIGURATION,
+    LOG_AUTHORITY,
+    GLOBAL_TRADER_INDEX,
+    ACTIVE_TRADER_BUFFER,
+    EXCHANGE_PROGRAM,
+    HAWKEYE_PROGRAM_ID,
+    GUARDIAN_PROGRAM_ID,
+    PHOENIX_PROGRAM_ID,
+    ownerAddr,
+    policyPda(ownerAddr),
+    authorityPda(ownerAddr),
+    traderAccountPda(ownerAddr),
+    "11111111111111111111111111111111", // system program
+    ComputeBudgetProgram.programId.toBase58(),
+  ]);
+  const referenced = new Set<string>();
+  for (const b of built) {
+    const tx = Transaction.from(Buffer.from(b.transactionBase64, "base64"));
+    for (const ix of tx.instructions) {
+      referenced.add(ix.programId.toBase58());
+      for (const key of ix.keys) referenced.add(key.pubkey.toBase58());
+    }
+  }
+  const foreign = [...referenced].filter((address) => !forkPresent.has(address));
+  assert.deepEqual(foreign, [], "every referenced account is fork-present (cloned snapshot or derived PDA)");
+
+  // The negative pin: the rise LOCALNET fixture's accounts appear NOWHERE.
+  const FIXTURE_ORDERBOOK = "CByKdU5zCv8Z6Wf99nv7AbfXiLk1fCptyhAkq7cTJgAD";
+  const FIXTURE_PERP_ASSET_MAP = "2yLiFHyZiTj6339LJfn8PJfZPNpxdtDsq6iXi8A7Xt67";
+  for (const fixture of [FIXTURE_ORDERBOOK, FIXTURE_PERP_ASSET_MAP]) {
+    assert.ok(!referenced.has(fixture), `fixture account ${fixture} must never be referenced`);
+  }
 });

@@ -9,11 +9,10 @@
 // narrow injected RpcClient, so tests stub the RPC edge only.
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
-import path from "node:path";
 import { BN, BorshCoder } from "@coral-xyz/anchor";
 import { Connection, ComputeBudgetProgram, PublicKey, TransactionInstruction, TransactionMessage } from "@solana/web3.js";
 import { buildRegisterTraderIx, type Authority, type TraderAddress } from "@ellipsis-labs/rise";
+import { ACTIVE_TRADER_BUFFER, GLOBAL_TRADER_INDEX, PERP_ASSET_MAP, registryMarket } from "../shared/registry.ts";
 import { centsOf } from "../shared/usd.ts";
 
 export const GUARDIAN_PROGRAM_ID = "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu";
@@ -35,7 +34,7 @@ const PROGRAM_ID_KEY = new PublicKey(GUARDIAN_PROGRAM_ID);
 const PHOENIX_PROGRAM_KEY = new PublicKey(PHOENIX_PROGRAM_ID);
 const SYSTEM_PROGRAM_KEY = new PublicKey(SYSTEM_PROGRAM);
 
-// --- committed IDL + rise fixture (lab market registry) ----------------------
+// --- committed IDL + fork market registry ------------------------------------
 let cachedIdl: unknown = null;
 
 export function guardianIdl(): unknown {
@@ -47,30 +46,6 @@ export function guardianIdl(): unknown {
   return cachedIdl;
 }
 
-export interface RiseFixture {
-  addresses: {
-    perpAssetMap: string;
-    globalTraderIndex: string[];
-    activeTraderBuffer: string[];
-  };
-  markets: { symbol: string; orderbook: string; spline: string }[];
-}
-
-let cachedFixture: RiseFixture = null as unknown as RiseFixture;
-
-export function riseFixture(): RiseFixture {
-  if (cachedFixture === null) {
-    const require = createRequire(import.meta.url);
-    const fixturePath = path.join(
-      path.dirname(require.resolve("@ellipsis-labs/rise/package.json")),
-      "test-fixtures",
-      "default-localnet.json",
-    );
-    cachedFixture = JSON.parse(readFileSync(fixturePath, "utf8")) as RiseFixture;
-  }
-  return cachedFixture;
-}
-
 export interface MarketTail {
   symbol: string;
   orderbook: string;
@@ -78,13 +53,15 @@ export interface MarketTail {
 }
 
 /**
- * Resolves an §8 API market symbol to its lab tail (orderbook + spline). The
- * API plane speaks "SOL-PERP"-style symbols (§8 rope example) while the rise
- * fixture names markets bare ("SOL") — the -PERP suffix maps to the fixture.
+ * Resolves an §8 API market symbol to its tail (orderbook + spline) from the
+ * FORK PRODUCTION registry (shared/registry.ts — final-review I-1: the API
+ * plane speaks the accounts the labelled fork cloned, never the rise SDK's
+ * LOCALNET fixture, whose orderbooks do not exist on the mainnet-clone
+ * fork). The API plane speaks "SOL-PERP"-style symbols (§8 rope example);
+ * the bare form ("SOL") resolves too.
  */
 export function marketTail(symbol: string): MarketTail | null {
-  const markets = riseFixture().markets;
-  const market = markets.find((m) => m.symbol === symbol) ?? markets.find((m) => `${m.symbol}-PERP` === symbol);
+  const market = registryMarket(symbol);
   return market ? { symbol: market.symbol, orderbook: market.orderbook, spline: market.spline } : null;
 }
 
@@ -345,7 +322,9 @@ export interface OrderBuildSpec {
 
 /** §3.9 `order` — delegated order packet over the §3.9 account surface. */
 export async function buildOrderTx(rpc: RpcClient, signer: string, order: OrderBuildSpec): Promise<BuildResult> {
-  const tails = riseFixture().addresses;
+  // Fork production registry (I-1): perp asset map + GTI/ATB legs are the
+  // fork-cloned production snapshot addresses (shared/registry.ts), never
+  // the rise fixture's LOCALNET accounts.
   // BorshCoder expects the IDL's RUST variant names: OrderKind Market|Limit
   // (post_only can never appear here — the A1 gate refused it upstream).
   const kindVariant = order.kind === "market" ? { Market: {} } : { Limit: {} };
@@ -369,13 +348,13 @@ export async function buildOrderTx(rpc: RpcClient, signer: string, order: OrderB
       { address: authorityPda(order.owner), isWritable: true },
       { address: traderAccountPda(order.owner), isWritable: true },
       { address: order.market.orderbook, isWritable: true },
-      { address: tails.perpAssetMap, isWritable: true },
+      { address: PERP_ASSET_MAP, isWritable: true },
       { address: PHOENIX_LOG_AUTHORITY },
       { address: PHOENIX_GLOBAL_CONFIGURATION, isWritable: true },
       { address: HAWKEYE_PROGRAM_ID },
       { address: PHOENIX_PROGRAM_ID },
-      { address: tails.globalTraderIndex[0], isWritable: true },
-      { address: tails.activeTraderBuffer[0], isWritable: true },
+      { address: GLOBAL_TRADER_INDEX, isWritable: true },
+      { address: ACTIVE_TRADER_BUFFER, isWritable: true },
       { address: order.market.spline, isWritable: true },
     ],
   );
@@ -389,7 +368,7 @@ export interface CloseSpec {
 
 /** §3.10 reduce_only_close — permissionless close (owner signs as caller). */
 export async function buildCloseTx(rpc: RpcClient, caller: string, owner: string, close: CloseSpec): Promise<BuildResult> {
-  const tails = riseFixture().addresses;
+  // Fork production registry (I-1) — same pin as buildOrderTx.
   const ix = guardianInstruction(
     "reduce_only_close",
     {
@@ -402,13 +381,13 @@ export async function buildCloseTx(rpc: RpcClient, caller: string, owner: string
       { address: authorityPda(owner), isWritable: true },
       { address: traderAccountPda(owner), isWritable: true },
       { address: close.market.orderbook, isWritable: true },
-      { address: tails.perpAssetMap, isWritable: true },
+      { address: PERP_ASSET_MAP, isWritable: true },
       { address: PHOENIX_LOG_AUTHORITY },
       { address: PHOENIX_GLOBAL_CONFIGURATION, isWritable: true },
       { address: HAWKEYE_PROGRAM_ID },
       { address: PHOENIX_PROGRAM_ID },
-      { address: tails.globalTraderIndex[0], isWritable: true },
-      { address: tails.activeTraderBuffer[0], isWritable: true },
+      { address: GLOBAL_TRADER_INDEX, isWritable: true },
+      { address: ACTIVE_TRADER_BUFFER, isWritable: true },
       { address: close.market.spline, isWritable: true },
     ],
   );
