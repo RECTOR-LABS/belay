@@ -1,8 +1,8 @@
 {
   "gate": "G-1",
   "pass": true,
-  "signature": "3PSP49d8UTJfDbAPpBj4ehpg1fn2vvGhA2xGEM3yLgHeN4sxBCZLBheyLYdi8n28TThUR66q5JES87Hrga3eoGBj",
-  "slot": 327,
-  "measured": "fresh-wallet register_trader unblocked (watch item); position_authority == authority_pda CDK6iKdg43AeX9z7a2ASSqMDWKW8MTM9y9rtsQ7M42ST re-read on-chain; PolicyTransition emitted",
+  "signature": "5B4zcU4FAzJkSA1bGDStvHcHxqkTCVgzY8SmqrXUeQkXnRSZ1o5LM5swrXHWU3VfzVJj7QiGB6X23aNXbzTZkKm",
+  "slot": 47358,
+  "measured": "fresh-wallet register_trader unblocked (watch item); position_authority == authority_pda 9AhUkidmDD7dkQ4raAZEticmaJe28znYBSnwKhy9MTzU re-read on-chain; PolicyTransition emitted",
   "artifact_note": "guardian artifact: SBPFv3 build; v3-verify (2026-12-06) proved the exact suite ELF loads and executes on LiteSVM 1.6.3, and the 64-test suite re-ran 64/64 on that same v3 build — suite and fork run the same artifact"
 }

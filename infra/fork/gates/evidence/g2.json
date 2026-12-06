@@ -1,5 +1,6 @@
 {
   "gate": "G-2",
   "pass": false,
-  "pending": "timed run"
+  "measured": "FAILED: trip_close failed on-chain:",
+  "artifact_note": "guardian artifact: SBPFv3 build; v3-verify (2026-12-06) proved the exact suite ELF loads and executes on LiteSVM 1.6.3, and the 64-test suite re-ran 64/64 on that same v3 build — suite and fork run the same artifact"
 }
