@@ -47,7 +47,7 @@ export function TopBar({ children }: { children?: ReactNode }) {
     <header className="flex h-12 items-center gap-4 border-b border-border px-4">
       <a
         href="/"
-        className="font-grotesk text-base font-medium tracking-tight lowercase"
+        className="font-mono text-base font-medium tracking-tight lowercase"
       >
         belay
       </a>
