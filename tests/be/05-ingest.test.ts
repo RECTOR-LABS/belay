@@ -650,6 +650,76 @@ test("order_settled_lands_an_order_record", async () => {
   assert.equal(cancelRows[1].notionalUsdCents, 0);
 });
 
+test("stale_transitions_never_regress_the_policies_row — slot-conditional upsert", async () => {
+  // Advisory-fix regression coverage: the reconcile sweep replays every
+  // swept event NEWEST-FIRST (rpcSignatureSweep order) with the slot guard
+  // bypassed, and at-least-once redelivery re-runs known events — so an
+  // older PolicyTransition arriving after a newer one must never clobber
+  // the mutable row the keeper and GET /api/state read (create@100 replayed
+  // after kill@200 would otherwise re-arm a killed policy and reset the
+  // slot to 100). The upsert is slot-conditional (setWhere updated_slot <=
+  // :slot) and action-conditional (trip_state moves only on Kill/Rearm,
+  // delegate_state only on Create/RevokeDelegation).
+  const { db, ingest } = await setup();
+  const CREATE_SIG = "F0rkCreateSig1111111111111111111111111111111111111";
+  const KILL_SIG = "F0rkKillSig111111111111111111111111111111111111111";
+  const createPayload = eventPayload("PolicyTransition", CREATE_TRANSITION_DATA, CREATE_SIG); // rope max_leverage 5
+  const killData = {
+    ...CREATE_TRANSITION_DATA,
+    action: { Kill: {} },
+    new: { ...CREATE_TRANSITION_DATA.new, max_leverage: 7 }, // distinct rope so resets are visible
+  };
+  const killPayload = eventPayload("PolicyTransition", killData, KILL_SIG);
+
+  // Chronological: create@100 → kill@200.
+  await ingest.process(guardianUpdate(createPayload, { slot: 310_000_100 }), POLICY);
+  await ingest.process(guardianUpdate(killPayload, { slot: 310_000_200 }), POLICY);
+  const afterKill = (await db.select().from(policies))[0];
+  assert.equal(afterKill.tripState, "killed");
+  assert.equal(afterKill.updatedSlot, 310_000_200);
+  assert.equal(afterKill.maxLeverage, 7);
+
+  // Known-path redelivery of the OLDER create (reconcile re-drive order):
+  // the whole conflict-update must no-op — trip_state, rope and slot stay.
+  const redelivered = await ingest.process(guardianUpdate(createPayload, { slot: 310_000_100 }), POLICY);
+  assert.equal(redelivered.outcome, "duplicate");
+  const afterStaleCreate = (await db.select().from(policies))[0];
+  assert.equal(afterStaleCreate.tripState, "killed", "stale create replay never re-arms");
+  assert.equal(afterStaleCreate.updatedSlot, 310_000_200, "stale replay never regresses updated_slot");
+  assert.equal(afterStaleCreate.maxLeverage, 7, "stale replay never resets the rope");
+
+  // Newest-first FIRST sweep over an absent row (the reconcile shape):
+  // kill@200 inserts, create@100 conflicts and no-ops.
+  await db.delete(policies);
+  await ingest.process(guardianUpdate(killPayload, { slot: 310_000_200 }), POLICY);
+  await ingest.process(guardianUpdate(createPayload, { slot: 310_000_100 }), POLICY);
+  const newestFirst = (await db.select().from(policies))[0];
+  assert.equal(newestFirst.tripState, "killed");
+  assert.equal(newestFirst.updatedSlot, 310_000_200);
+
+  // SetLimits@300 AFTER kill: rope updates, but trip_state stays killed
+  // (a non-Kill/Rearm action never moves trip_state) — then Rearm@400
+  // clears it, and a STALE Tripped@250 replay never re-kills.
+  const limitsData = {
+    action: { SetLimits: {} },
+    previous: killData.new,
+    new: { ...CREATE_TRANSITION_DATA.new, max_leverage: 9, max_slippage_bp: 600 },
+    owner: CREATE_TRANSITION_DATA.owner,
+  };
+  await ingest.process(guardianUpdate(eventPayload("PolicyTransition", limitsData, "F0rkLimitsSig111111111111111111111111111111111111"), { slot: 310_000_300 }), POLICY);
+  const afterLimits = (await db.select().from(policies))[0];
+  assert.equal(afterLimits.tripState, "killed", "SetLimits keeps the killed state");
+  assert.equal(afterLimits.maxLeverage, 9);
+  assert.equal(afterLimits.updatedSlot, 310_000_300);
+  const rearmData = { ...limitsData, action: { Rearm: {} } };
+  await ingest.process(guardianUpdate(eventPayload("PolicyTransition", rearmData, "F0rkRearmSig11111111111111111111111111111111111111"), { slot: 310_000_400 }), POLICY);
+  assert.equal((await db.select().from(policies))[0].tripState, "armed", "Rearm clears the kill at a later slot");
+  await ingest.process(guardianUpdate({ event: "Tripped", tripState: "killed", conditionSnapshot: null, policyPda: POLICY, signature: "F0rkStaleTripSig111111111111111111111111111111111" }, { slot: 310_000_250 }), POLICY);
+  const afterStaleTrip = (await db.select().from(policies))[0];
+  assert.equal(afterStaleTrip.tripState, "armed", "stale Tripped replay never re-kills");
+  assert.equal(afterStaleTrip.updatedSlot, 310_000_400);
+});
+
 test("redelivery_completes_the_materialization", async () => {
   // §9 Delivery semantics on the §4 plane: a delivery that lost the
   // materialization after the ledger commit (crash between stages) is

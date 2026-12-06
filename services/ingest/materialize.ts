@@ -36,24 +36,23 @@ const TRIP_STATE_BY_ACTION: Record<string, string> = {
 };
 
 /**
- * PolicyTransition → `policies` upsert. `create_policy_and_delegate` emits
- * the full rope snapshot (PolicySnapshot: max_leverage, max_slippage_bp,
+ * PolicyTransition → `policies` materialization. `create_policy_and_delegate`
+ * emits the full rope snapshot (PolicySnapshot: max_leverage, max_slippage_bp,
  * daily_loss_limit_usd_cents, markets_allowlist) plus the owner — enough to
  * create the row honestly; later transitions carry the same full snapshot,
  * so every action upserts. Fields NOT in the event: the §4 notional bps
  * (program-side exposure caps the rope plane never sets — held at 0), the
  * auto_close value (the SetAutoClose variant carries no payload) and the
- * agent set (no agent field on the event) — those conflict-updates keep the
- * row's existing value instead of resetting it. delegate_state derives from
- * the action (Create → policy_pda, RevokeDelegation → wallet_authority);
- * trip_state derives from Kill/Rearm, other actions keep the existing value.
- * `null` for a payload that fails its field shape (never coerced).
+ * agent set (no agent field on the event). The ACTION is returned alongside
+ * the row because the conflict-update derives from it (see
+ * ingestPolicyTransition). `null` for a payload that fails its field shape
+ * (never coerced).
  */
 export function policyFromTransitionPayload(
   payload: Record<string, unknown>,
   slot: number,
   network: string,
-): typeof policies.$inferInsert | null {
+): { action: string; row: typeof policies.$inferInsert } | null {
   if (payload.event !== "PolicyTransition") return null;
   const data = asRecord(payload.data);
   if (data === null) return null;
@@ -75,51 +74,78 @@ export function policyFromTransitionPayload(
   const parsedTrip = TripState.safeParse(tripState);
   if (!parsedDelegate.success || !parsedTrip.success) return null;
   return {
-    policyPda: payload.policyPda,
-    ownerWallet,
-    delegateState: parsedDelegate.data,
-    maxLeverage,
-    // PolicyTransition carries no notional bps (§5 caps live program-side;
-    // the rope plane never sets them) — documented zero, never invented.
-    maxNotionalPerMarketBp: 0,
-    maxNotionalTotalBp: 0,
-    dailyLossLimitUsd,
-    maxSlippageBp,
-    autoCloseEnabled: false,
-    tripState: parsedTrip.data,
-    marketsAllowlist: marketsAllowlist as string[],
-    agentsAllowlist: [],
-    updatedSlot: slot,
-    network,
-    slot,
+    action,
+    row: {
+      policyPda: payload.policyPda,
+      ownerWallet,
+      delegateState: parsedDelegate.data,
+      maxLeverage,
+      // PolicyTransition carries no notional bps (§5 caps live program-side;
+      // the rope plane never sets them) — documented zero, never invented.
+      maxNotionalPerMarketBp: 0,
+      maxNotionalTotalBp: 0,
+      dailyLossLimitUsd,
+      maxSlippageBp,
+      autoCloseEnabled: false,
+      tripState: parsedTrip.data,
+      marketsAllowlist: marketsAllowlist as string[],
+      agentsAllowlist: [],
+      updatedSlot: slot,
+      network,
+      slot,
+    },
   };
 }
 
-/** Upsert the policy row; idempotent on the §4 PK (policy_pda). */
-export async function ingestPolicyTransition(db: Db, row: typeof policies.$inferInsert): Promise<boolean> {
+/**
+ * Upsert the policy row; idempotent on the §4 PK (policy_pda) AND
+ * slot-conditional on conflict (A-4: stored slots never regress). The
+ * reconcile re-drive replays every swept event NEWEST-FIRST (and known
+ * redeliveries re-run this write), so an older transition arriving after a
+ * newer one must not clobber the row: `setWhere updated_slot <= :slot`
+ * makes the whole update a no-op for stale events (create@100 replayed
+ * after kill@200 keeps the killed row at 200). Within a surviving update,
+ * fields the ACTION does not derive keep the row's existing value:
+ * trip_state only moves on Kill/Rearm, delegate_state only on
+ * Create/RevokeDelegation (SetLimits after Kill keeps `killed`).
+ */
+export async function ingestPolicyTransition(
+  db: Db,
+  materialization: { action: string; row: typeof policies.$inferInsert },
+): Promise<boolean> {
+  const row = materialization.row;
+  // Event-derived conflict values; everything else self-references (keep).
+  const conflictSet: Record<string, unknown> = {
+    ownerWallet: row.ownerWallet,
+    maxLeverage: row.maxLeverage,
+    maxSlippageBp: row.maxSlippageBp,
+    dailyLossLimitUsd: row.dailyLossLimitUsd,
+    marketsAllowlist: row.marketsAllowlist,
+    updatedSlot: row.updatedSlot,
+    slot: row.slot,
+    updatedAt: new Date(),
+    // Not event-carried: keep the existing row's value (never reset).
+    maxNotionalPerMarketBp: sql`${policies.maxNotionalPerMarketBp}`,
+    maxNotionalTotalBp: sql`${policies.maxNotionalTotalBp}`,
+    autoCloseEnabled: sql`${policies.autoCloseEnabled}`,
+    agentsAllowlist: sql`${policies.agentsAllowlist}`,
+    delegateState: sql`${policies.delegateState}`,
+    tripState: sql`${policies.tripState}`,
+  };
+  if (materialization.action === "CreatePolicyAndDelegate" || materialization.action === "RevokeDelegation") {
+    conflictSet.delegateState = row.delegateState;
+  }
+  if (materialization.action === "Kill" || materialization.action === "Rearm") {
+    conflictSet.tripState = row.tripState;
+  }
   const inserted = await db
     .insert(policies)
     .values(row)
     // §4 PK is policy_pda; the fork plane is single-network (ForkNetwork).
     .onConflictDoUpdate({
       target: policies.policyPda,
-      set: {
-        ownerWallet: row.ownerWallet,
-        delegateState: row.delegateState,
-        maxLeverage: row.maxLeverage,
-        maxSlippageBp: row.maxSlippageBp,
-        dailyLossLimitUsd: row.dailyLossLimitUsd,
-        marketsAllowlist: row.marketsAllowlist,
-        tripState: row.tripState,
-        updatedSlot: row.updatedSlot,
-        slot: row.slot,
-        updatedAt: new Date(),
-        // Not event-carried: keep the existing row's value (never reset).
-        maxNotionalPerMarketBp: sql`${policies.maxNotionalPerMarketBp}`,
-        maxNotionalTotalBp: sql`${policies.maxNotionalTotalBp}`,
-        autoCloseEnabled: sql`${policies.autoCloseEnabled}`,
-        agentsAllowlist: sql`${policies.agentsAllowlist}`,
-      },
+      set: conflictSet,
+      setWhere: sql`${policies.updatedSlot} <= ${row.updatedSlot}`,
     })
     .returning();
   return inserted.length > 0;
@@ -128,7 +154,9 @@ export async function ingestPolicyTransition(db: Db, row: typeof policies.$infer
 /**
  * Tripped → `policies.trip_state` update. The Tripped event carries no
  * owner (policyPda is subscription context), so a trip with no existing row
- * materializes nothing — it never fabricates a policy row.
+ * materializes nothing — it never fabricates a policy row. Slot-conditional
+ * (A-4): a stale Tripped redelivered after a newer transition (e.g. a
+ * Rearm at a later slot) never regresses the state.
  */
 export async function ingestTripState(db: Db, policyPda: string, tripState: string, slot: number): Promise<boolean> {
   const parsed = TripState.safeParse(tripState);
@@ -136,7 +164,9 @@ export async function ingestTripState(db: Db, policyPda: string, tripState: stri
   const updated = await db
     .update(policies)
     .set({ tripState: parsed.data, updatedSlot: slot, updatedAt: new Date() })
-    .where(sql`${policies.policyPda} = ${policyPda} and ${policies.network} = 'mainnet-fork'`)
+    .where(
+      sql`${policies.policyPda} = ${policyPda} and ${policies.network} = 'mainnet-fork' and ${policies.updatedSlot} <= ${slot}`,
+    )
     .returning();
   return updated.length > 0;
 }
