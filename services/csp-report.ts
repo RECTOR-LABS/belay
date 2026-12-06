@@ -69,7 +69,12 @@ export function reduceToSchemeHost(target: string): string {
   } catch {
     const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(target);
     if (scheme) return scheme[0];
-    return target;
+    // No scheme and no host (forged relative URIs, directive tokens): the
+    // scheme+host-ONLY invariant still binds — truncate at the first query
+    // or fragment boundary and cap the residual, so "/account?token=X"
+    // can never log its token verbatim.
+    const residual = target.split(/[?#]/, 1)[0];
+    return residual.length > 128 ? residual.slice(0, 128) : residual;
   }
 }
 

@@ -162,4 +162,32 @@ test("reduce_to_scheme_host — the reduction helper pins every blocked-target c
   assert.equal(reduceToSchemeHost("data:text/html;base64,PHNjcmlwdD4="), "data:", "opaque schemes keep the scheme only");
   assert.equal(reduceToSchemeHost("inline"), "inline", "directive-style tokens carry nothing to strip");
   assert.equal(reduceToSchemeHost("eval"), "eval");
+  // A FORGED relative URI with a query has no scheme and no host — the
+  // fallback must still never carry the query (tokens live there).
+  assert.equal(reduceToSchemeHost("/account?token=secret-token"), "/account");
+  assert.equal(reduceToSchemeHost("/redirect#frag=leak"), "/redirect", "fragment boundary truncates too");
+  // Residual cap: a long scheme-less target cannot bloat the log line.
+  const long = "a".repeat(200);
+  assert.equal(reduceToSchemeHost(long).length, 128, "scheme-less residuals cap at 128 chars");
+});
+
+test("csp_report_forged_relative_blocked_uri — a token-carrying relative target logs stripped, never verbatim", async () => {
+  const sink = captureSink();
+  const res = await cspReport(
+    post(
+      JSON.stringify({
+        "csp-report": {
+          "violated-directive": "script-src-elem",
+          "effective-directive": "script-src-elem",
+          "status-code": 200,
+          "blocked-uri": "/account?token=secret-token",
+        },
+      }),
+    ),
+    sink.log,
+  );
+  assert.equal(res.status, 204, "a forged relative blocked-uri is still accepted (fail-safe sink)");
+  assert.equal(sink.entries.length, 1);
+  assert.equal(sink.entries[0].blocked, "/account", "the fallback strips at the query boundary");
+  assert.ok(!JSON.stringify(sink.entries).includes("secret-token"), "the token never reaches the serialized log entry");
 });
