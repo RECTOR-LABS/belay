@@ -9,18 +9,26 @@
 // production client targets the real XADD/XREAD surface.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { count, eq } from "drizzle-orm";
+import { BN, BorshCoder } from "@coral-xyz/anchor";
+import { Keypair, PublicKey } from "@solana/web3.js";
 
 import { createLedger, createCursors } from "../../db/repos/ledger.ts";
-import { events, refusals } from "../../db/schema.ts";
+import { events, orderRecords, policies, refusals, snapshots } from "../../db/schema.ts";
 import { createIngest, upstashStreamClient } from "../../services/ingest/pipeline.ts";
 import { memStream } from "./helpers/mem-stream.ts";
 import { createConsumer } from "../../services/ingest/consumer.ts";
 import { guardianLedgerKind, refusalFromGuardianPayload } from "../../services/ingest/refusal-ingest.ts";
 import { decodeGuardianEventLine, guardianEventPayload } from "../../services/venue/guardian-events.ts";
+import { createReadModel } from "../../services/readmodel.ts";
+import { VenueReadStale } from "../../services/venue/types.ts";
+import { guardianIdl } from "../../services/tx-build.ts";
+import { SOL_PERP_MARKET } from "../../shared/registry.ts";
+import { Schemas } from "../../shared/schemas/api.ts";
 import type { VenueUpdate } from "../../services/venue/types.ts";
 import { LedgerKind } from "../../shared/schemas/enums.ts";
 
@@ -444,4 +452,243 @@ test("refusal_payload_arms — non-Refusal and shape-broken payloads never fabri
   // Unknown event names stay outside the closed LedgerKind union.
   assert.equal(guardianLedgerKind("BrandNewEvent"), null);
   assert.equal(guardianLedgerKind("Refusal"), "Refusal");
+});
+
+// --- final-review I-2 fix wave: the §4 materialization plane ------------------
+// Before this plane the domain tables had NO writer: every read-model GET 404
+//'d for a product-created policy, order_records was dead schema, and order-
+// path SnapshotWritten events never reached `snapshots`. These tests drive
+// the REAL wire shapes — Anchor-encoded event bytes through the shared IDL
+// decoder — so the materializer is proven against BN numerics, PublicKey
+// fields and enum variants, never a hand-typed shadow of the payload.
+
+function encodeGuardianEvent(name: string, data: Record<string, unknown>): string {
+  const disc = createHash("sha256").update(`event:${name}`).digest().subarray(0, 8);
+  const body = Buffer.from(new BorshCoder(guardianIdl() as never).types.encode(name, data as never));
+  return Buffer.concat([disc, body]).toString("base64");
+}
+
+function eventPayload(name: string, data: Record<string, unknown>, signature: string): Record<string, unknown> {
+  const line = `Program data: ${encodeGuardianEvent(name, data)}`;
+  const decoded = decodeGuardianEventLine(line);
+  assert.ok(decoded, `${name} encodes and decodes through the shared IDL decoder`);
+  return guardianEventPayload(decoded, signature, POLICY);
+}
+
+// Deterministic real pubkeys for event bytes (base58-valid: borsh encoding
+// requires PublicKey inputs; the fake POLICY string is not a curve point).
+const EVENT_OWNER = Keypair.fromSeed(createHash("sha256").update("belay-t5-event-owner").digest()).publicKey;
+const EVENT_AGENT = Keypair.fromSeed(createHash("sha256").update("belay-t5-event-agent").digest()).publicKey;
+const CREATE_TRANSITION_DATA = {
+  action: { CreatePolicyAndDelegate: {} },
+  previous: null,
+  new: {
+    max_leverage: 5,
+    max_slippage_bp: 500,
+    daily_loss_limit_usd_cents: new BN(50_000), // $500.00 (§4 units: cents)
+    markets_allowlist: [new PublicKey(SOL_PERP_MARKET)],
+  },
+  owner: EVENT_OWNER,
+};
+
+test("policy_transition_materializes_policies_and_the_read_model_serves_it", async () => {
+  // The reviewer's exact 404, now green: a policy created through the
+  // product's own delegate flow exists only as a PolicyTransition event
+  // until the materialization plane writes the `policies` row — the §8 read
+  // plane (GET /api/state, /api/rope) must serve it afterwards.
+  const { db, ingest } = await setup();
+  const SIG = "F0rkCreateSig1111111111111111111111111111111111111";
+  const payload = eventPayload("PolicyTransition", CREATE_TRANSITION_DATA, SIG);
+  const res = await ingest.process(guardianUpdate(payload, { slot: 310_000_100 }), POLICY);
+  assert.equal(res.outcome, "written");
+
+  const rm = createReadModel({
+    db,
+    now: () => new Date("2026-12-06T12:00:00.000Z"),
+    equity: async () => ({ equityUsdCents: 181_000, slot: 310_000_120, at: "2026-12-06T12:00:00.000Z", freshness: "live" }),
+    positions: async () => {
+      throw new VenueReadStale("venue position feed unwired");
+    },
+  });
+  const state = await rm.state(POLICY);
+  assert.equal(state.status, 200, "product-created policy is readable (was the reviewer's 404)");
+  const stateBody = Schemas.state.parse(await state.json());
+  assert.equal(stateBody.policy.delegate_state, "policy_pda");
+  assert.equal(stateBody.tripState, "armed");
+  assert.equal(stateBody.rope.maxLeverage, 5);
+  assert.equal(stateBody.rope.maxSlippageBp, 500);
+  assert.equal(stateBody.rope.dailyLossLimitUsd, 500);
+  assert.deepEqual(stateBody.rope.markets, [SOL_PERP_MARKET]);
+  assert.equal(stateBody.ownerStatusLine, "Stops adding risk after $500 lost today.");
+  const rope = await rm.rope(POLICY);
+  assert.equal(rope.status, 200, "GET /api/rope serves the materialized rope");
+
+  // A later transition (Kill) updates the row's trip_state via the same
+  // upsert — the daemon's keeper policies() now tracks the policy too.
+  const killData = { ...CREATE_TRANSITION_DATA, action: { Kill: {} }, previous: CREATE_TRANSITION_DATA.new };
+  await ingest.process(
+    guardianUpdate(
+      guardianEventPayload(decodeGuardianEventLine(`Program data: ${encodeGuardianEvent("PolicyTransition", killData)}`)!, `${SIG}K`, POLICY),
+      { slot: 310_000_101 },
+    ),
+    POLICY,
+  );
+  const rows = await db.select().from(policies);
+  assert.equal(rows.length, 1, "transitions upsert one row per policy");
+  assert.equal(rows[0].tripState, "killed");
+  assert.equal(rows[0].ownerWallet, EVENT_OWNER.toBase58());
+});
+
+test("tripped_event_updates_trip_state_without_fabricating_rows", async () => {
+  const { db, ingest } = await setup();
+  const SIG = "F0rkCreateSig1111111111111111111111111111111111111";
+  await ingest.process(guardianUpdate(eventPayload("PolicyTransition", CREATE_TRANSITION_DATA, SIG), { slot: 310_000_100 }), POLICY);
+  // The kill tx's second event (kill: PolicyTransition + Tripped): Tripped
+  // carries no owner, so it updates trip_state and NEVER inserts a row.
+  await ingest.process(guardianUpdate({ event: "Tripped", tripState: "killed", conditionSnapshot: null, policyPda: POLICY, signature: `${SIG}T` }, { slot: 310_000_101 }), POLICY);
+  const rows = await db.select().from(policies);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].tripState, "killed");
+
+  // A trip for a policy with no row materializes nothing (never fabricated).
+  await ingest.process(guardianUpdate({ event: "Tripped", tripState: "reduce_only", conditionSnapshot: null, policyPda: "Ghost1111111111111111111111111111111111111", signature: "GhostSig11111111111111111111111111111111111111" }, { slot: 310_000_102 }), "Ghost1111111111111111111111111111111111111");
+  assert.equal((await db.select().from(policies)).length, 1, "no owner in Tripped → no fabricated policy row");
+});
+
+test("snapshot_written_lands_a_snapshots_row", async () => {
+  // S-11: the order path's inline snapshot write (writer=order_path) reaches
+  // the `snapshots` table — before I-2 only keeper hourly rows existed.
+  const { db, ingest } = await setup();
+  const SIG = "F0rkSnapSig11111111111111111111111111111111111111";
+  const payload = eventPayload(
+    "SnapshotWritten",
+    { equity_usd_cents: new BN(185_000), taken_at: new BN(1_765_000_000), slot: new BN(310_000_200), writer: { OrderPath: {} } },
+    SIG,
+  );
+  const res = await ingest.process(guardianUpdate(payload, { slot: 310_000_200 }), POLICY);
+  assert.equal(res.outcome, "written");
+  const rows = await db.select().from(snapshots);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].policyPda, POLICY);
+  assert.equal(rows[0].equityUsdCents, 185_000);
+  assert.equal(rows[0].writer, "order_path");
+  assert.equal(rows[0].signature, SIG);
+  assert.equal(rows[0].slot, 310_000_200);
+  assert.equal(rows[0].takenAt.toISOString(), "2025-12-06T05:46:40.000Z"); // taken_at: seconds UTC
+
+  // At-least-once redelivery: idempotent on the §4 dedupe key
+  // (network, policy, slot, writer) — still exactly one row.
+  const again = await ingest.process(guardianUpdate(payload, { slot: 310_000_200 }), POLICY);
+  assert.equal(again.outcome, "duplicate");
+  assert.equal((await db.select().from(snapshots)).length, 1);
+});
+
+test("order_settled_lands_an_order_record", async () => {
+  // §4 order lifecycle identity: OrderSettled writes the receipt the §8.2
+  // fixed field set mirrors — order_records stores what the receipt says
+  // (A8: side/notional verbatim; consumers key by risk_class).
+  const { db, ingest } = await setup();
+  const SIG = "F0rkOrderSig111111111111111111111111111111111111111";
+  const payload = eventPayload(
+    "OrderSettled",
+    {
+      policy_pda: EVENT_OWNER, // real bytes; the row keys by subscription context
+      agent_key: EVENT_AGENT,
+      market: new PublicKey(SOL_PERP_MARKET),
+      side: { Long: {} },
+      notional_usd_cents: new BN(100_000),
+      risk_class: { RiskIncreasing: {} },
+      outcome: { Filled: {} },
+      refusal_reason: null,
+      slot: new BN(310_000_205),
+      landed_slot: new BN(310_000_206),
+    },
+    SIG,
+  );
+  const res = await ingest.process(guardianUpdate(payload, { slot: 310_000_205 }), POLICY);
+  assert.equal(res.outcome, "written");
+  const rows = await db.select().from(orderRecords);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].signature, SIG);
+  assert.equal(rows[0].policyPda, POLICY);
+  assert.equal(rows[0].agentKey, EVENT_AGENT.toBase58());
+  assert.equal(rows[0].market, SOL_PERP_MARKET);
+  assert.equal(rows[0].side, "Long");
+  assert.equal(rows[0].notionalUsdCents, 100_000);
+  assert.equal(rows[0].riskClass, "risk_increasing");
+  assert.equal(rows[0].outcome, "filled");
+  assert.equal(rows[0].landedSlot, 310_000_206);
+
+  // Duplicate delivery: one row (§4 PK = signature), never a second.
+  const again = await ingest.process(guardianUpdate(payload, { slot: 310_000_205 }), POLICY);
+  assert.equal(again.outcome, "duplicate");
+  assert.equal((await db.select().from(orderRecords)).length, 1);
+
+  // Cancel sentinel (A8): risk_class Cancel, side Long, notional 0 —
+  // stored verbatim, never derived.
+  const cancel = eventPayload(
+    "OrderSettled",
+    {
+      policy_pda: EVENT_OWNER,
+      agent_key: EVENT_AGENT,
+      market: new PublicKey(SOL_PERP_MARKET),
+      side: { Long: {} },
+      notional_usd_cents: new BN(0),
+      risk_class: { Cancel: {} },
+      outcome: { Filled: {} },
+      refusal_reason: null,
+      slot: new BN(310_000_207),
+      landed_slot: new BN(310_000_208),
+    },
+    `${SIG}C`,
+  );
+  await ingest.process(guardianUpdate(cancel, { slot: 310_000_207 }), POLICY);
+  const cancelRows = await db.select().from(orderRecords);
+  assert.equal(cancelRows.length, 2);
+  assert.equal(cancelRows[1].riskClass, "cancel");
+  assert.equal(cancelRows[1].side, "Long", "A8 sentinel side");
+  assert.equal(cancelRows[1].notionalUsdCents, 0);
+});
+
+test("redelivery_completes_the_materialization", async () => {
+  // §9 Delivery semantics on the §4 plane: a delivery that lost the
+  // materialization after the ledger commit (crash between stages) is
+  // redelivered and the idempotent write lands — simulated by pre-inserting
+  // ONLY the ledger row, then processing the event.
+  const { db, ingest } = await setup();
+  const ledger = createLedger(db);
+  const SIG = "F0rkCreateSig1111111111111111111111111111111111111";
+  const createIx = (LedgerKind.options as readonly string[]).indexOf("PolicyTransition");
+  await ledger.insert({
+    eventId: `${SIG}:${createIx}:PolicyTransition`,
+    signature: SIG,
+    ixIndex: createIx,
+    policyPda: POLICY,
+    slot: 310_000_100,
+    kind: "PolicyTransition",
+    payload: {},
+    digestSha256: "bb".repeat(32),
+    network: FORK,
+  });
+  assert.equal((await db.select().from(policies)).length, 0);
+  const res = await ingest.process(guardianUpdate(eventPayload("PolicyTransition", CREATE_TRANSITION_DATA, SIG), { slot: 310_000_100 }), POLICY);
+  assert.equal(res.outcome, "duplicate");
+  const rows = await db.select().from(policies);
+  assert.equal(rows.length, 1, "existence-first redelivery completes the materialization");
+  assert.equal(rows[0].maxLeverage, 5);
+
+  // A shape-broken transition materializes nothing (never coerced, §7.3):
+  // the ledger row stays the system of record, the domain table untouched.
+  // (Hand-built shape: the Anchor encoder zero-pads partial structs, so an
+  // adversarial short payload can only exist as a raw/forged frame.)
+  await db.delete(policies);
+  const broken: Record<string, unknown> = {
+    event: "PolicyTransition",
+    data: { action: { Kill: {} }, new: { max_leverage: 5 } }, // no markets/owner/daily
+    policyPda: POLICY,
+    signature: SIG,
+  };
+  const brokenRes = await ingest.process(guardianUpdate(broken, { slot: 310_000_100 }), POLICY);
+  assert.equal(brokenRes.outcome, "duplicate");
+  assert.equal((await db.select().from(policies)).length, 0);
 });

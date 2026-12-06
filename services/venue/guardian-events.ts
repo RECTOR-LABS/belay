@@ -62,8 +62,10 @@ export function decodeGuardianEventLine(line: string): GuardianDecodedEvent | nu
 }
 
 // Anchor decodes borsh enums as { VariantName: payload } (or a plain string
-// for some coder versions) — unwrap to the variant name.
-function unwrapEnum(value: unknown): string | null {
+// for some coder versions) — unwrap to the variant name. Exported for the
+// §4 materializer (services/ingest/materialize.ts) so the wire-normalization
+// convention stays single-sourced here.
+export function unwrapEnum(value: unknown): string | null {
   if (typeof value === "string") return value;
   if (value && typeof value === "object") {
     const keys = Object.keys(value);
@@ -72,7 +74,7 @@ function unwrapEnum(value: unknown): string | null {
   return null;
 }
 
-function asNumber(value: unknown): number | null {
+export function asNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (value && typeof value === "object") {
     const n = Number(value); // BN exposes valueOf
@@ -89,24 +91,29 @@ function asNumber(value: unknown): number | null {
  * subscription's policy (the IDL Refusal event carries no policy field —
  * context, not event data).
  */
+/**
+ * Anchor decodes `pubkey` fields to PublicKey objects (toBase58) —
+ * normalize; plain strings (e.g. hand-decoded contexts) pass through.
+ * Module-level so the §4 materializer (services/ingest/materialize.ts)
+ * reuses the same normalization convention.
+ */
+export function toBase58(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && "toBase58" in value) {
+    const { toBase58: fn } = value as { toBase58?: unknown };
+    if (typeof fn === "function") {
+      const s = (fn as (...args: unknown[]) => string).call(value);
+      return typeof s === "string" ? s : null;
+    }
+  }
+  return null;
+}
+
 export function guardianEventPayload(
   decoded: GuardianDecodedEvent,
   signature: string,
   policyPda: string,
 ): Record<string, unknown> {
-  // Anchor decodes `pubkey` fields to PublicKey objects (toBase58) —
-  // normalize; plain strings (e.g. hand-decoded contexts) pass through.
-  const toBase58 = (value: unknown): string | null => {
-    if (typeof value === "string") return value;
-    if (value && typeof value === "object" && "toBase58" in value) {
-      const { toBase58: fn } = value as { toBase58?: unknown };
-      if (typeof fn === "function") {
-        const s = (fn as (...args: unknown[]) => string).call(value);
-        return typeof s === "string" ? s : null;
-      }
-    }
-    return null;
-  };
   if (decoded.name === "Refusal") {
     const variant = unwrapEnum(decoded.data.reason);
     const onChainIndex = variant

@@ -21,6 +21,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { LedgerKind } from "../../shared/schemas/enums.ts";
 import type { VenueUpdate } from "../venue/types.ts";
 import { guardianLedgerKind, ingestRefusal, refusalFromGuardianPayload } from "./refusal-ingest.ts";
+import { ingestMaterialization } from "./materialize.ts";
 
 type Db = PgliteDatabase | PostgresJsDatabase;
 
@@ -253,9 +254,19 @@ export function createIngest(deps: IngestDeps) {
     const network = update.network ?? DEFAULT_NETWORK;
     const known = await deps.ledger.byId(eventId, network);
     if (known !== null) {
-      // Idempotent completion: the refusal write no-ops on its derived id.
+      // Idempotent completion: the refusal write no-ops on its derived id,
+      // and the §4 materialization (policies/snapshots/order_records —
+      // final-review I-2) re-runs idempotently the same way (a lost
+      // materialization after the ledger commit completes on redelivery).
       const refusal = refusalFromGuardianPayload(payload, eventId);
       if (refusal) await ingestRefusal(deps.db, refusal);
+      await ingestMaterialization(deps.db, payload, {
+        policyPda,
+        eventId,
+        signature,
+        slot: update.slot,
+        network,
+      });
       // XADD on duplicate stays open BY CONTRACT for Tasks 8/9 (at-least-
       // once append + reader-side event_id dedupe) — violation-driven gap,
       // NOT an accepted §10 mode.
@@ -306,6 +317,18 @@ export function createIngest(deps: IngestDeps) {
     // short-circuiting.
     const refusal = refusalFromGuardianPayload(payload, eventId);
     if (refusal) await ingestRefusal(deps.db, refusal);
+
+    // §4 materialization plane (final-review I-2): PolicyTransition/Tripped
+    // → policies, SnapshotWritten → snapshots (order-path included),
+    // OrderSettled → order_records. Idempotent on each §4 identity, so the
+    // duplicate-race arm below still completes it the same way.
+    await ingestMaterialization(deps.db, payload, {
+      policyPda,
+      eventId,
+      signature,
+      slot: update.slot,
+      network,
+    });
 
     if (!inserted) {
       // CONTRACT NOTE (violation-driven, NOT an accepted §10 mode): the
