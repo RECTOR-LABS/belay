@@ -4,37 +4,82 @@ import type { ReactNode } from "react";
 
 /*
   StatusLine — SPEC-FE §5: `role="status"`, `aria-live="polite"`; carries
-  stream health, as-of slot, fork chip (amber, SPEC-UIUX §7) and beta chip.
-  Values arrive from the owner/status read path; the stub renders the
-  slice's fixed fork label (G-7) with honest placeholders for the rest.
+  stream health, as-of slot, fork chip (amber, SPEC-UIUX §7) and beta chip,
+  plus the S-7 program status (§5 contract: program id, upgrade authority,
+  last-deploy slot). Values arrive from the owner/status read path; the stub
+  renders the slice's fixed fork label (G-7) with honest placeholders for
+  the rest.
 */
+
+// S-7 / PRD R-2 mitigation: the program identity is published in the status
+// line. The program id is the deployment constant — the program crate's
+// declare_id (the server-side constant lives in services/tx-build.ts, which
+// the client graph may not import, SPEC-FE §1). The upgrade authority and
+// last-deploy slot are chain state the §8 state row does not carry yet —
+// they render the honest "—" placeholder until the API grows the fields
+// (§8 growth list in docs/VERSIONS-FE.md), never a fabricated value.
+export const GUARDIAN_PROGRAM_ID = "3MndzZrHcJAawk9VQoCpVEFMwBnCzoi2JNHcwtyerapu";
+
+export interface ProgramStatus {
+  programId: string;
+  upgradeAuthority: string | null;
+  lastDeploySlot: number | null;
+}
+
+export const GUARDIAN_PROGRAM_STATUS: ProgramStatus = {
+  programId: GUARDIAN_PROGRAM_ID,
+  upgradeAuthority: null,
+  lastDeploySlot: null,
+};
+
 export function StatusLine({
   network,
   stream = "connecting",
   asOf,
+  programStatus,
 }: {
   network: "mainnet-fork" | "mainnet";
   stream?: string;
   asOf?: string;
+  programStatus?: ProgramStatus;
 }) {
   return (
+    // The program id is long; on narrow screens the line scrolls (nothing
+    // hidden, and a scrollable region stays keyboard-reachable — §9).
     <div
       role="status"
       aria-live="polite"
-      className="flex h-8 items-center gap-3 text-label uppercase"
+      tabIndex={0}
+      className="flex h-8 min-w-0 flex-1 items-center gap-3 overflow-x-auto text-label uppercase"
     >
-      <span className="inline-flex items-center gap-1">
+      <span className="inline-flex shrink-0 items-center gap-1">
         <Radio aria-hidden className="size-3" />
         Stream {stream}
       </span>
-      <span className="text-text-muted">As-of {asOf ?? "—"}</span>
+      <span className="shrink-0 text-text-muted">As-of {asOf ?? "—"}</span>
+      {programStatus ? (
+        <>
+          <span className="shrink-0 whitespace-nowrap normal-case">
+            <span className="text-text-muted">Program</span>{" "}
+            <span className="break-all font-mono">{programStatus.programId}</span>
+          </span>
+          <span className="shrink-0 whitespace-nowrap normal-case">
+            <span className="text-text-muted">upgrade authority</span>{" "}
+            {programStatus.upgradeAuthority ?? "—"}
+          </span>
+          <span className="shrink-0 whitespace-nowrap normal-case">
+            <span className="text-text-muted">last-deploy slot</span>{" "}
+            {programStatus.lastDeploySlot ?? "—"}
+          </span>
+        </>
+      ) : null}
       {network === "mainnet-fork" ? (
-        <span className="inline-flex items-center gap-1 rounded-chip border border-risk-medium/40 bg-accent-subtle px-1.5 py-0.5 normal-case text-risk-medium">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-chip border border-risk-medium/40 bg-accent-subtle px-1.5 py-0.5 normal-case text-risk-medium">
           <CircleAlert aria-hidden className="size-3" />
           Fork · mainnet-fork data
         </span>
       ) : null}
-      <span className="inline-flex items-center gap-1 rounded-chip border border-border px-1.5 py-0.5 normal-case text-text-muted">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-chip border border-border px-1.5 py-0.5 normal-case text-text-muted">
         <Activity aria-hidden className="size-3" />
         Beta · unaudited
       </span>

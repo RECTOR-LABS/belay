@@ -93,7 +93,7 @@ export function WhatIfLadder({
                 {level.source === "venue" ? "Venue" : "belay"}
               </span>
               {level.source === "modelled" ? (
-                <span className="ml-1 rounded-chip border border-accent/40 bg-accent-subtle px-1 py-0.5 text-accent">
+                <span className="ml-1 rounded-chip border border-accent/40 bg-accent-subtle px-1 py-0.5 text-text">
                   Modelled
                 </span>
               ) : null}

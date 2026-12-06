@@ -422,7 +422,7 @@ export function SetupSteps({ current }: { current: 1 | 2 | 3 }) {
             className={cn(
               "rounded-chip border px-1.5 py-0.5",
               step.n === current
-                ? "border-accent/40 bg-accent-subtle text-accent-ink"
+                ? "border-accent/40 bg-accent-subtle text-text"
                 : "border-border hover:text-text-secondary",
             )}
           >
@@ -494,7 +494,7 @@ export function RopeStep() {
               className={cn(
                 "inline-flex h-control-md cursor-pointer items-center rounded-control border px-3 text-sm",
                 leverage === mark
-                  ? "border-accent/60 bg-accent-subtle text-accent-ink"
+                  ? "border-accent/60 bg-accent-subtle text-text"
                   : "border-border",
               )}
             >

@@ -192,7 +192,10 @@ export function ConnectPanel({ mode }: { mode: "connect" | "paste" }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <div role="tablist" aria-label="Identity entry" className="flex gap-2">
+      {/* A toggle pair (aria-pressed), not ARIA tabs — a tablist requires
+          tab children (axe aria-required-children); role="group" labels the
+          pair without claiming tab semantics. */}
+      <div role="group" aria-label="Identity entry" className="flex gap-2">
         <Button
           variant={tab === "connect" ? "default" : "outline"}
           size="sm"

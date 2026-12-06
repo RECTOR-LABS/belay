@@ -16,7 +16,7 @@ import type { LucideIcon } from "lucide-react";
 // ".js" is load-bearing: next ships no exports map, and bare `next/link`
 // fails Playwright's node loader in tests/fe/05 — T6: do not normalize back.
 import Link from "next/link.js";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import type { RefusalItem } from "../shared/schemas/api.ts";
 import { formatDetails } from "../lib/format.ts";
 import { AsOfChip } from "./as-of-chip.tsx";
@@ -136,6 +136,8 @@ export function RefusalRow({
   href,
   network,
   trailing,
+  ref,
+  highlighted = false,
 }: {
   refusal: RefusalItem;
   /** Refusals from the event stream carry the landing signature; the
@@ -147,14 +149,24 @@ export function RefusalRow({
   /** Row-trailing controls (the §5 anchored-evidence trigger lives here —
    * the caller owns the trigger; the row stays the anchor). */
   trailing?: ReactNode;
+  /** Roving-focus hook for the log's ?event=<id> scroll-into-view (§9);
+   * React 19 passes ref as a plain prop. */
+  ref?: Ref<HTMLLIElement>;
+  /** ?event=<id> highlight — the ring rides the li itself so the row stays
+   * a valid ul child (the listbox wrapper div failed list semantics). */
+  highlighted?: boolean;
 }) {
   const { words } = refusalCopy(refusal.reason);
   const Icon = REASON_ICONS[refusal.reason];
   return (
     <li
+      ref={ref}
       role="listitem"
       tabIndex={0}
-      className="flex min-h-control-md items-start gap-2 rounded-card border border-border bg-surface px-3 py-2 focus-visible:outline-2 focus-visible:outline-accent"
+      data-highlight={highlighted || undefined}
+      className={`flex min-h-control-md items-start gap-2 rounded-card border ${
+        highlighted ? "border-accent ring-1 ring-accent" : "border-border"
+      } bg-surface px-3 py-2 focus-visible:outline-2 focus-visible:outline-accent`}
     >
       <Icon aria-hidden className="mt-1 size-4 shrink-0 text-risk-medium" />
       <div className="min-w-0 flex-1">

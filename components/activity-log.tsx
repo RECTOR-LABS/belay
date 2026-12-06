@@ -8,7 +8,7 @@
 // payload renders the honest generic row, never a guessed reason. Honest
 // empties per §6 (the pinned refusals string for the log and the refusals
 // filter; /armed's "No events yet" line arrives as emptyWords).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import { z } from "zod";
 import { Radio } from "lucide-react";
 import Link from "next/link";
@@ -192,23 +192,27 @@ function EventRow({
   highlighted,
   expanded,
   onEvidence,
+  ref,
 }: {
   event: LedgerEvent;
   network?: Network;
   highlighted: boolean;
   expanded: boolean;
   onEvidence: () => void;
+  /** The ?event=<id> scroll-into-view hook (React 19 ref-as-prop). */
+  ref?: Ref<HTMLLIElement>;
 }) {
   const order = event.kind === "OrderSettled" ? orderOfEvent(event) : null;
   const tripState = event.kind === "Tripped" ? trippedStateOf(event) : null;
   const action = event.kind === "PolicyTransition" ? transitionActionOf(event) : null;
   return (
     <li
+      ref={ref}
       role="listitem"
       tabIndex={0}
       data-highlight={highlighted || undefined}
       className={`flex min-h-control-md items-start gap-2 rounded-card border bg-surface px-3 py-2 focus-visible:outline-2 focus-visible:outline-accent ${
-        highlighted ? "border-accent" : "border-border"
+        highlighted ? "border-accent ring-1 ring-accent" : "border-border"
       }`}
     >
       <Radio aria-hidden className="mt-1 size-4 shrink-0 text-text-secondary" />
@@ -217,9 +221,13 @@ function EventRow({
           <p className="flex flex-wrap items-center gap-2 text-sm">
             <OutcomeBadge outcome={order.outcome} />
             {/* §11 fill-row pattern with the fields the payload carries —
-                missing parts are omitted, never invented. */}
+                missing parts are omitted, never invented. The notional is a
+                DATA numeral: its AsOfChip sits beside it (§12 A-5 gate). */}
             {order.notionalUsd !== null ? (
-              <span className="tabular-nums">{formatUsd(order.notionalUsd)}</span>
+              <>
+                <span className="tabular-nums">{formatUsd(order.notionalUsd)}</span>
+                <AsOfChip at={event.receivedAt} network={network} />
+              </>
             ) : null}
             {order.market ? <span>{order.market}</span> : null}
             {order.side ? <span>{order.side}</span> : null}
@@ -347,7 +355,7 @@ export function ActivityLog({
 }: ActivityLogProps) {
   // One drawer instance; the triggering row owns it (§5 anchor).
   const [evidenceId, setEvidenceId] = useState<string | null>(null);
-  const highlightedRef = useRef<HTMLDivElement | null>(null);
+  const highlightedRef = useRef<HTMLLIElement | null>(null);
   const visible = visibleEvents(events, filter);
   const evidence = evidenceId === null ? null : events.find((event) => event.eventId === evidenceId) ?? null;
 
@@ -425,35 +433,35 @@ export function ActivityLog({
             const highlighted = event.eventId === highlightEventId;
             const refusal = event.kind === "Refusal" ? refusalOfEvent(event) : null;
             const bodyProps = evidenceBodyProps(event);
-            return (
-              <div
+            // The highlight ring and the scroll-into-view ref ride the row
+            // li itself — a wrapper div inside the ul breaks list semantics
+            // (axe listitem; §9 the log is a list with roving focus).
+            return refusal ? (
+              <RefusalRow
                 key={event.eventId}
+                refusal={refusal}
+                signature={signatureOf(event)}
+                href={`/activity/${event.eventId}`}
+                network={network}
                 ref={highlighted ? highlightedRef : undefined}
-                className={highlighted ? "rounded-card ring-1 ring-accent" : undefined}
-              >
-                {refusal ? (
-                  <RefusalRow
-                    refusal={refusal}
-                    signature={signatureOf(event)}
-                    href={`/activity/${event.eventId}`}
-                    network={network}
-                    trailing={
-                      <EvidenceTrigger
-                        expanded={evidenceId === event.eventId}
-                        onOpen={() => setEvidenceId(event.eventId)}
-                      />
-                    }
-                  />
-                ) : (
-                  <EventRow
-                    event={event}
-                    network={network}
-                    highlighted={highlighted}
+                highlighted={highlighted}
+                trailing={
+                  <EvidenceTrigger
                     expanded={evidenceId === event.eventId}
-                    onEvidence={() => setEvidenceId(event.eventId)}
+                    onOpen={() => setEvidenceId(event.eventId)}
                   />
-                )}
-              </div>
+                }
+              />
+            ) : (
+              <EventRow
+                key={event.eventId}
+                event={event}
+                network={network}
+                highlighted={highlighted}
+                expanded={evidenceId === event.eventId}
+                onEvidence={() => setEvidenceId(event.eventId)}
+                ref={highlighted ? highlightedRef : undefined}
+              />
             );
           })}
         </ul>
