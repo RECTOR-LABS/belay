@@ -55,6 +55,9 @@ const KILL_CONFIRM =
   "Stop the agent? It will be refused entirely. Your wallet is unaffected. (1 signature)";
 const REVOKE_CONFIRM =
   "Remove the guardian? Your wallet becomes authority again; the agent key is dead for this account. (1 signature)";
+// §4 row 9's pinned row words — the IN-FLIGHT state only: requested ≠ landed,
+// never claimed landed before the receipt's landedSlot arrives.
+const RESCUE_WAITING = "Rescue requested — waiting to land";
 const KILLED_LEAD = "The agent is refused entirely.";
 const OFFLINE_BANNER = "Live updates paused — reconnecting";
 
@@ -477,6 +480,11 @@ export function ArmedSurface({
                 ) : null}
               </div>
             ) : null}
+            {busy === "reduce-only" && !receipt ? (
+              <p role="status" className="text-sm">
+                {RESCUE_WAITING}
+              </p>
+            ) : null}
             {receipt ? <ReceiptLine receipt={receipt} network={network} /> : null}
           </section>
 
@@ -542,12 +550,12 @@ function ConfirmRow({
  * §8 outcome word. Never claimed landed before the wire says so. */
 function ReceiptLine({ receipt, network }: { receipt: Receipt | RescueReceipt; network: Network }) {
   if ("postState" in receipt) {
+    // The rescue receipt carries landedSlot (§8 row 9's schema): the row
+    // states the landing — the "Rescue requested — waiting to land" line is
+    // the IN-FLIGHT state only (rendered while the POST runs, no receipt
+    // yet). Rendering both would claim requested and landed at once.
     return (
       <div role="status" className="flex flex-col gap-1 rounded-card border border-border bg-surface p-3">
-        <p className="text-sm">
-          Rescue requested — waiting to land
-          <AsOfChip slot={receipt.slot} network={network} />
-        </p>
         <p className="break-all font-mono text-micro text-text-muted">
           Signature {receipt.signature}
         </p>

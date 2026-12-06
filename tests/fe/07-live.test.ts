@@ -562,3 +562,42 @@ test("replay_is_read_only", async ({ page }) => {
     page.getByRole("link", { name: "10× refused" }),
   ).toHaveAttribute("href", "/replay?run=fork-run-1&beat=1");
 });
+
+// --- §4 row 9: requested ≠ landed on the rescue row ---------------------------
+
+test("rescue_receipt_renders_landed_without_the_waiting_line", async ({ page }) => {
+  await installFakeWallet(page);
+  await mockApiPlane(page.context(), {
+    state: stateFixture("armed"),
+    rope: ropeFixture(),
+    positions: positionsFixture(),
+  });
+  // The close POST parks in flight until the test releases it — the waiting
+  // state is observable.
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.context().route("**/api/rescue", async (route) => {
+    await gate;
+    return route.fulfill({
+      json: { signature: "sig-rescue-1", slot: 1237, landedSlot: 1237, postState: "armed" },
+    });
+  });
+
+  await page.goto("/armed");
+  await page.getByRole("button", { name: "Reduce-only" }).click({ timeout: 20000 });
+  await page.getByRole("button", { name: "Confirm" }).click();
+
+  // In flight: the pinned requested line; nothing claims landed.
+  await expect(page.getByText("Rescue requested — waiting to land")).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(page.getByText("Landed at slot")).toHaveCount(0);
+
+  release?.();
+  // Receipt lands: the landed line alone — the waiting line is gone, never
+  // both (§4 row 9: never claimed landed and requested at once).
+  await expect(page.getByText("Landed at slot")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText("Rescue requested — waiting to land")).toHaveCount(0);
+});
