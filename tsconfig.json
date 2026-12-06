@@ -30,6 +30,7 @@
   "include": [
     "app/**/*.ts",
     "app/**/*.tsx",
+    "daemon/**/*.ts",
     "shared/**/*.ts",
     "services/**/*.ts",
     "db/**/*.ts",
