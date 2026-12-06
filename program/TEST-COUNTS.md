@@ -13,13 +13,13 @@ check row → owning test, both the domain-refusal arm and the misuse-abort
 arm where one exists). Harness-level coverage is measured with
 `node --test --experimental-test-coverage`.
 
-## Counts (64 tests, all green)
+## Counts (66 tests, all green)
 
 | File | Tests | Domain |
 | --- | --- | --- |
 | tests/guardian/02-harness.test.ts | 5 | harness primitives (expectRefusal / expectAbort / event parsing) |
 | tests/guardian/03-delegate.test.ts | 5 | §3.1 / §3.8 delegation lifecycle (G-1, G-4) |
-| tests/guardian/04-owner-transitions.test.ts | 12 | §3.2–§3.7 owner-only transitions (S-6) |
+| tests/guardian/04-owner-transitions.test.ts | 14 | §3.2–§3.7 owner-only transitions (S-6) |
 | tests/guardian/05-order-bounds.test.ts | 12 | §3.9 checks 1–3, 7, 8 (S-1, S-5, caps, band) |
 | tests/guardian/06-baseline.test.ts | 6 | §3.9 checks 4, 6 + §3.14 writer tags (S-11, S-3, FR-04 refusal leg) |
 | tests/guardian/07-tripwire.test.ts | 6 | §3.9 check 5 + §3.12 trip (FR-06, S-2) |
@@ -27,7 +27,7 @@ arm where one exists). Harness-level coverage is measured with
 | tests/guardian/09-trip-close.test.ts | 6 | §3.13 trip_close (FR-09, FR-04 no-close leg, G-2, G-3) |
 | tests/guardian/10-cpi-auth.test.ts | 7 | S-4 response authentication at all four CPI sites |
 | 11-known-answer.test.ts | 1 | fixture-binary acceptance (sha256 reproduction, §C) |
-| **total** | **64** | |
+| **total** | **66** | |
 
 ## Harness coverage
 
@@ -75,8 +75,8 @@ row.
 | Instruction | Row | Refusal arm | Abort arm |
 | --- | --- | --- | --- |
 | §3.1 create_policy_and_delegate | third-party delegation guard | — | 03 `double_delegate_aborts`, `a third-party delegation on the trader account blocks arming` |
-| §3.2 set_limits | rope validation / owner | — | 04 `invalid_set_limits_rope_aborts`, `non_owner_set_limits_aborts` |
-| §3.3 add_agent | allowlist append / owner | — | 04 `add_agent_appends_and_emits_previous_then_new`, `add_duplicate_agent_aborts` |
+| §3.2 set_limits | rope validation / owner | — | 04 `invalid_set_limits_rope_aborts`, `set_limits_empty_allowlist_aborts`, `non_owner_set_limits_aborts` |
+| §3.3 add_agent | allowlist append / owner | — | 04 `add_agent_appends_and_emits_previous_then_new`, `add_duplicate_agent_aborts`, `add_agent_capacity_full_aborts` |
 | §3.4 revoke_agent | allowlist remove / owner | — | 04 `revoke_agent_removes_and_emits_previous_then_new`, `revoke_unknown_agent_aborts` |
 | §3.5 set_auto_close | toggle / owner | — | 04 `set_auto_close_toggles_and_emits_previous_then_new`; gate consumed by 09 |
 | §3.6 rearm | trip_state transitions | — | 04 `kill_then_rearm_moves_trip_state_armed_killed_armed_with_events`, `rearm_from_armed_aborts` |
@@ -112,7 +112,10 @@ The four committed fixture blobs under `tests/guardian/fixtures/` each have
 committed Rust source (`tests/guardian/<crate>/src/lib.rs`) and a build
 script (`tests/guardian/fixtures/build.sh`). The acceptance test — 11
 `fixture binaries reproduce from committed source` — rebuilds every crate
-with the pinned platform-tools and asserts `sha256(build output) == committed
+with the local `cargo build-sbf` toolchain (VERSIONS.md's record: solana-cli
+3.1.10 / platform-tools v1.52 / sbf rustc 1.89.0 — platform-tools itself is
+NOT independently pinned; the committed sha256 blobs below are the pin of
+record for the outputs) and asserts `sha256(build output) == committed
 blob`. Recorded digests:
 
 | blob | bytes | sha256 |

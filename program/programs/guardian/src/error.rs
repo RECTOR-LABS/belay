@@ -1,6 +1,9 @@
 use anchor_lang::prelude::*;
 
-/// PROGRAM-SPEC §6 typed error enum, in SPEC-BE §6 order.
+/// PROGRAM-SPEC §6 typed error enum. On-chain order is THIS Rust/IDL
+/// declaration order — append-only, never reordered to match SPEC-BE §6's
+/// table (A11: Anchor abort codes are index-addressed); the §6 mapping lives
+/// in the TS layer, whose `resolveErrorName` keys on the error NAME.
 ///
 /// Landing split [NORMATIVE]: everything this program emits as an abort is
 /// misuse or constraint failure — a domain refusal is a successful transaction

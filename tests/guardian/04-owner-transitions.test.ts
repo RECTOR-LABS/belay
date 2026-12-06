@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { BorshCoder, BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
+import { Keypair, PublicKey } from "@solana/web3.js";
 import {
   delegateAndArm,
   DEMO_ROPE,
@@ -164,6 +164,31 @@ test("invalid_set_limits_rope_aborts with InvalidLimitArgs", async () => {
   expectAbort(sig, "InvalidLimitArgs");
 });
 
+test("set_limits_empty_allowlist_aborts with InvalidLimitArgs", async () => {
+  const fixture = await armedFixture();
+  const { owner } = fixture;
+
+  // validate_rope's other arm: an empty markets allowlist is a misuse abort,
+  // distinct from the >500 bp and leverage-0 branches above.
+  let sig = null;
+  await rejects(async () => {
+    try {
+      await transition(fixture, "set_limits", { rope: { ...NEW_ROPE, markets_allowlist: [] } }, owner);
+    } catch (err) {
+      sig = err.sig;
+      throw err;
+    }
+  });
+  expectAbort(sig, "InvalidLimitArgs");
+
+  // No partial state: the rope still reads the demo values and no
+  // PolicyTransition row landed in the failed tx.
+  const policy = policyState(fixture.litesvm, policyPda(owner.address));
+  strictEqual(policy.max_leverage, DEMO_ROPE.max_leverage);
+  strictEqual(policy.daily_loss_limit_usd_cents.toNumber(), DEMO_ROPE.daily_loss_limit_usd_cents);
+  strictEqual(decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "PolicyTransition").length, 0);
+});
+
 test("non_owner_set_limits_aborts with OwnerOnly", async () => {
   const fixture = await armedFixture();
   const { owner, stranger } = fixture;
@@ -229,6 +254,37 @@ test("add_duplicate_agent_aborts with AlreadyDelegated", async () => {
     }
   });
   expectAbort(sig, "AlreadyDelegated");
+});
+
+test("add_agent_capacity_full_aborts with InvalidLimitArgs", async () => {
+  const fixture = await armedFixture();
+  const { owner, agent } = fixture;
+
+  // Fill the allowlist to MAX_AGENTS (8): the fixture agent plus 7 fresh keys.
+  await transition(fixture, "add_agent", { agent_key: publicKey(agent.address) }, owner);
+  for (let i = 1; i < 8; i++) {
+    await transition(fixture, "add_agent", { agent_key: Keypair.generate().publicKey }, owner);
+  }
+  strictEqual(policyState(fixture.litesvm, policyPda(owner.address)).agents_allowlist_len, 8);
+
+  // The 9th key hits the capacity guard — misuse abort, no partial state.
+  let sig = null;
+  await rejects(async () => {
+    try {
+      await transition(fixture, "add_agent", { agent_key: Keypair.generate().publicKey }, owner);
+    } catch (err) {
+      sig = err.sig;
+      throw err;
+    }
+  });
+  expectAbort(sig, "InvalidLimitArgs");
+
+  // No partial state: the allowlist still holds exactly the 8 recorded keys
+  // and the failed tx emitted no PolicyTransition row.
+  const policy = policyState(fixture.litesvm, policyPda(owner.address));
+  strictEqual(policy.agents_allowlist_len, 8);
+  strictEqual(policy.agents_allowlist[0].toBase58(), agent.address);
+  strictEqual(decodedEvents(idl, logsOf(sig)).filter((e) => e.name === "PolicyTransition").length, 0);
 });
 
 test("revoke_agent_removes_and_emits_previous_then_new", async () => {

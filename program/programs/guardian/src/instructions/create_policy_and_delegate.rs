@@ -11,8 +11,12 @@ use anchor_lang::prelude::*;
 /// account's position authority to the owner's `["authority", owner]` PDA in
 /// ONE transaction — a policy without delegation can never exist (§7B).
 ///
-/// Checks run in the §3.1 order (trader seats, delegation guard, rope) BEFORE
-/// the policy account is allocated, so a misuse abort never pays rent.
+/// §3.1's normative check order (Checks, in order — A2: the spec's normative
+/// check chain wins over plan prose): policy-PDA absence → S-5 seat
+/// ownership → third-party delegation guard → rope validation. As ruled, the
+/// handler checks the pure rope arguments first (they read no account state)
+/// and lands the account checks before the policy account is allocated, so a
+/// misuse abort never pays rent.
 #[derive(Accounts)]
 pub struct CreatePolicyAndDelegate<'info> {
     /// Wallet authority of the trader account; pays for and signs the arm.
@@ -88,7 +92,8 @@ pub fn create_policy_and_delegate(
         seats.position_authority == [0u8; 32] || seats.position_authority == seats.authority;
     require!(undelegated, GuardianError::AlreadyDelegated);
 
-    // One policy per owner: the derived account must be unallocated (§4).
+    // §3.1 check 1 — one policy per owner: the derived account must be
+    // unallocated (§4).
     require!(policy.data_len() == 0, GuardianError::AlreadyDelegated);
 
     let slot = Clock::get()?.slot;

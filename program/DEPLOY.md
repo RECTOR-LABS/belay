@@ -67,6 +67,28 @@ infra/fork/smoke.sh    # PASS: cloned accounts + programs + deployed guardian
 Measured on the lab fork 2026-12-05: deploy cost 3.07568664 SOL (441,736-byte
 program data), authority `3MndzZr…` (the pinned keypair itself).
 
+### Builder-authority swap (trip_close — any non-fork build)
+
+`trip_close.rs`'s `BUILDER_AUTHORITY` constant is compiled into the ELF and
+pins the ONLY builder an auto-close may pay (S-5 identity leg: the passed
+builder authority must EQUAL the constant or the close legs abort). The
+committed value is the TEST FIXTURE's stand-in (`4aGbsgmM…`); the fork keeps
+it because the fixture registers that exact key as its builder (G-3). Before
+any build meant for a real deployment (D-4), swap the constant FIRST:
+
+1. Replace the pubkey in
+   `program/programs/guardian/src/instructions/trip_close.rs`
+   (`BUILDER_AUTHORITY`) with the product builder authority.
+2. `anchor build` from `program/` (the ELF changes), then re-run the deploy
+   step above — reuses the program account, no second rent.
+3. Register that authority on the target venue before any auto-close can
+   land (Phoenix `register_builder`, exchange-wide 100 bp cap; fork-side
+   precedent: `infra/fork/gates/trip-close.ts` `global:init` +
+   `register_builder 100`). The close re-derives the builder-state PDA from
+   the constant, so an unregistered/mismatched builder aborts fail-closed.
+4. Fork artifacts stay as-is: `infra/fork/gates/common.ts`
+   (`BUILDER_AUTHORITY`) and the fixture registration keep the stand-in.
+
 ## Troubleshooting
 
 - **`Account 3Mndz… is not an upgradeable program or already in use`** — the
