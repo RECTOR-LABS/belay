@@ -439,3 +439,43 @@ test("delivery_repo_state_machine_is_one_way", async () => {
   assert.equal(row?.state, "delivered");
   assert.notEqual(row?.acknowledgedAt, null);
 });
+
+test("ack_threads_row_network_through_markSent", async () => {
+  // §9 fork-RPC targeting: rows never mix networks — the ack path must
+  // filter on the row's OWN network, not the repo default, or non-default
+  // deliveries send forever and never ack (duplicate alerts).
+  const db = await freshDb();
+  const { sink, messages } = mockSink([{ ok: true, messageId: "m-net" }]);
+  const fanout = createFanout({
+    db,
+    clock: simClock(NOW),
+    sinks: [{ channel: "discord", sink }],
+    retryStore: memoryRetryStore(),
+  });
+  await fanout.run({ policy: POLICY_ROPE, events: [refusalEvent()], network: "mainnet" });
+  const rows = await db.select().from(deliveries);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].network, "mainnet");
+  assert.equal(rows[0].state, "sent", "non-default network acks instead of sticking pending");
+  assert.equal(rows[0].messageId, "m-net");
+  assert.notEqual(rows[0].sentAt, null);
+
+  // The acked receipt is not retried: the next tick sends nothing.
+  await fanout.run({ policy: POLICY_ROPE, events: [refusalEvent()], network: "mainnet" });
+  assert.equal(messages.length, 1, "no duplicate alert after the ack");
+
+  // Regression arm: the default network still acks identically.
+  const db2 = await freshDb();
+  const fork = mockSink([{ ok: true, messageId: "m-fork" }]);
+  const fanout2 = createFanout({
+    db: db2,
+    clock: simClock(NOW),
+    sinks: [{ channel: "discord", sink: fork.sink }],
+    retryStore: memoryRetryStore(),
+  });
+  await fanout2.run({ policy: POLICY_ROPE, events: [refusalEvent()] });
+  const forkRows = await db2.select().from(deliveries);
+  assert.equal(forkRows[0].state, "sent");
+  assert.equal(forkRows[0].network, "mainnet-fork");
+  assert.equal(fork.messages.length, 1);
+});

@@ -195,7 +195,12 @@ export function createFanout(deps: FanoutDeps) {
   const clock = deps.clock ?? simClock();
   const retry = deps.retryStore;
 
-  async function attempt(key: string, draft: AlertDraft, binding: AlertSinkBinding): Promise<void> {
+  async function attempt(
+    key: string,
+    draft: AlertDraft,
+    binding: AlertSinkBinding,
+    network: string,
+  ): Promise<void> {
     let result: SinkResult;
     try {
       result = await binding.sink.send({
@@ -209,13 +214,15 @@ export function createFanout(deps: FanoutDeps) {
     if (result.ok) {
       // The ack: message id + sent_at land on the receipt (§4), and the
       // row leaves pending — exactly-once EFFECT via the dedupe key (§9).
-      await delivery.markSent(key, result.messageId ?? key);
+      // Both UPDATEs filter on the ROW's network (§9 fork-RPC targeting):
+      // a non-default run must ack its own rows, never the default's.
+      await delivery.markSent(key, result.messageId ?? key, network);
       await retry.delete(key);
       return;
     }
     if (result.status >= 400 && result.status < 500 && result.status !== 429) {
       // 4xx ≠ 429 is fatal, not retried (§9 RPC-provider discipline).
-      await delivery.markFailed(key);
+      await delivery.markFailed(key, network);
       await retry.delete(key);
       return;
     }
@@ -248,7 +255,7 @@ export function createFanout(deps: FanoutDeps) {
           });
           if (inserted) {
             pending.add(key);
-            await attempt(key, draft, binding);
+            await attempt(key, draft, binding, network);
           }
         }
       }
@@ -267,7 +274,7 @@ export function createFanout(deps: FanoutDeps) {
         if (state !== null && state.atMs > now) continue;
         const hit = byKey.get(row.dedupeKey);
         if (!hit) continue; // aged out of the window — a later tick re-covers
-        await attempt(row.dedupeKey, hit.draft, hit.binding);
+        await attempt(row.dedupeKey, hit.draft, hit.binding, network);
       }
     },
   };
