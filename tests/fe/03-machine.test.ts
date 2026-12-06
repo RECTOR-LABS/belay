@@ -180,12 +180,44 @@ test("illegal_transition_is_noop: off-table transitions are logged no-ops that n
     expect(transition("armed", receipt({ kind: "order", outcome: "refused", refusalReason: "LeverageCapExceeded" }))).toBe("armed");
     // a trip event with no delegation context cannot trip anything — logged
     expect(transition("discovering", tripped("reduce_only"))).toBe("discovering");
-    // rearm while armed is off-table — logged
-    expect(transition("armed", receipt({ kind: "rearm", outcome: "filled" }))).toBe("armed");
+    // a kill while reduce_only is off-table (§3 rows run armed → killed) — logged
+    expect(transition("reduce_only", receipt({ kind: "kill", outcome: "filled" }))).toBe("reduce_only");
     // a pending order receipt is not a state transition (submitted ≠ landed)
     expect(transition("armed", receipt({ kind: "order", outcome: "pending" }))).toBe("armed");
     expect(warnings.length).toBe(2);
     expect(warnings.every((w) => w.includes("illegal"))).toBe(true);
+  } finally {
+    restore();
+  }
+});
+
+test("kill co-tx: PolicyTransition(Kill) and Tripped(Killed) land as two events — the second converges silently", () => {
+  const { warnings, restore } = captureWarn();
+  try {
+    // either stream order; the second event of the pair arrives at `killed`
+    expect(transition("armed", tripped("killed"))).toBe("killed");
+    expect(transition("killed", policyTransition("Kill"))).toBe("killed");
+    expect(transition("armed", policyTransition("Kill"))).toBe("killed");
+    expect(transition("killed", tripped("killed"))).toBe("killed");
+    expect(warnings.length).toBe(0);
+  } finally {
+    restore();
+  }
+});
+
+test("same-target convergence is silent for receipts and trips (confirmations, redeliveries)", () => {
+  const { warnings, restore } = captureWarn();
+  try {
+    // the delegation event beat the filled receipt to the store
+    expect(transition("armed", receipt({ kind: "delegate", outcome: "filled" }))).toBe("armed");
+    // the owner re-armed from another tab; the receipt confirmation follows
+    expect(transition("armed", receipt({ kind: "rearm", outcome: "filled" }))).toBe("armed");
+    expect(transition("revoked", receipt({ kind: "revoke", outcome: "filled" }))).toBe("revoked");
+    // tripwire still stale when the store already tripped
+    expect(transition("reduce_only", tripped("reduce_only"))).toBe("reduce_only");
+    // off-target attempts still log
+    expect(transition("reduce_only", receipt({ kind: "rearm", outcome: "filled" }))).toBe("reduce_only");
+    expect(warnings.length).toBe(1);
   } finally {
     restore();
   }

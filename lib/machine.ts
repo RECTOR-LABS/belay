@@ -76,13 +76,34 @@ function policyAction(payload: unknown): string | null {
 
 // --- §3 transition table -----------------------------------------------------
 // Each helper returns the next state, the same state for a benign no-op
-// (input that changes nothing by design), or null for an illegal transition
-// (the input could move other states but not this one — logged, never
-// thrown). Receipt `kind` values are the submission labels of SPEC-BE §8's
-// submit endpoints (delegate/revoke land via /api/orders/submit, rearm via
-// /api/policy, kill via /api/kill); unknown kinds are data rows.
+// (input that changes nothing by design, including same-target convergence —
+// see `row`), or null for an illegal transition (the input could move other
+// states but not this one — logged, never thrown). Receipt `kind` values are
+// the submission labels of SPEC-BE §8's submit endpoints (delegate/revoke
+// land via /api/orders/submit, rearm via /api/policy, kill via /api/kill);
+// unknown kinds are data rows.
 
 const ARMING_ENTRY_STATES = ["discovering", "wallet_authority", "failed"] as const;
+
+/** One §3 table row: `to` when the current state matches the row's from-state
+ * (one or several), silent convergence when the machine is already at the
+ * target, illegal (null → logged) otherwise. Convergence is real wire
+ * traffic, not an error: a kill lands as TWO distinct ledger events
+ * (PolicyTransition Kill + Tripped Killed — co-tx, ingest id appends the
+ * kind), confirmations follow the events that beat them, and at-least-once
+ * redelivery can arrive under a fresh event_id. The second input of such a
+ * pair must not spam the illegal-transition log. */
+function row(
+  from: MachineState,
+  rowFrom: MachineState | readonly MachineState[],
+  to: MachineState,
+): MachineState | null {
+  const enters = Array.isArray(rowFrom)
+    ? (rowFrom as readonly MachineState[]).includes(from)
+    : from === rowFrom;
+  if (enters) return to;
+  return from === to ? from : null;
+}
 
 function receiptTransition(from: MachineState, receipt: Receipt): MachineState | null {
   if (receipt.outcome === "pending") {
@@ -103,13 +124,13 @@ function receiptTransition(from: MachineState, receipt: Receipt): MachineState |
   // outcome "filled" — the transition landed on-chain.
   switch (receipt.kind) {
     case "delegate":
-      return from === "arming" ? "armed" : null;
+      return row(from, "arming", "armed");
     case "kill":
-      return from === "armed" ? "killed" : null;
+      return row(from, "armed", "killed");
     case "rearm":
-      return from === "killed" ? "armed" : null;
+      return row(from, "killed", "armed");
     case "revoke":
-      return from === "armed" ? "revoked" : null;
+      return row(from, "armed", "revoked");
     default:
       return from;
   }
@@ -119,23 +140,23 @@ function eventTransition(from: MachineState, event: LedgerEvent): MachineState |
   if (event.kind === "Tripped") {
     const trip = trippedState(event.payload);
     if (trip === null) return null; // unparsable — never coerced
-    if (trip === "reduce_only") return from === "armed" ? "reduce_only" : null;
-    if (trip === "killed") return from === "armed" ? "killed" : null;
+    if (trip === "reduce_only") return row(from, "armed", "reduce_only");
+    if (trip === "killed") return row(from, "armed", "killed");
     return from; // trip_state "armed" is not a §3 trip transition
   }
   if (event.kind === "PolicyTransition") {
     const action = policyAction(event.payload);
     switch (action) {
       case "CreatePolicyAndDelegate":
-        return from === "arming" ? "armed" : null;
+        return row(from, "arming", "armed");
       case "Kill":
-        return from === "armed" ? "killed" : null;
+        return row(from, "armed", "killed");
       case "Rearm":
         // killed → armed (owner re-arm) and reduce_only → armed (§3:
         // tripwire clears on-chain — event received)
-        return from === "killed" || from === "reduce_only" ? "armed" : null;
+        return row(from, ["killed", "reduce_only"], "armed");
       case "RevokeDelegation":
-        return from === "armed" ? "revoked" : null;
+        return row(from, "armed", "revoked");
       case "SetLimits":
       case "AddAgent":
       case "RevokeAgent":
