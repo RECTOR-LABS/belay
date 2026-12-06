@@ -13,6 +13,8 @@ import {
   Unlink,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+// ".js" is load-bearing: next ships no exports map, and bare `next/link`
+// fails Playwright's node loader in tests/fe/05 — T6: do not normalize back.
 import Link from "next/link.js";
 import type { RefusalItem } from "../shared/schemas/api.ts";
 import { formatDetails } from "../lib/format.ts";
