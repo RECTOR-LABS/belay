@@ -198,6 +198,13 @@ function openStream() {
         // already closed
       }
     },
+    error: () => {
+      try {
+        controller?.error(new Error("connection reset"));
+      } catch {
+        // already closed or errored
+      }
+    },
   };
 }
 
@@ -571,11 +578,13 @@ test("stream_drop_backoff_is_1s_to_30s_and_resets_after_5s_live", async () => {
     clock.fire();
     await waitFor(() => statuses.includes("connected"), "third connection live");
     // a connection that stayed live past the reset window was healthy: the
-    // next drop starts the ladder over at 1 s (5 s live in production)
+    // next drop starts the ladder over at 1 s (5 s live in production). The
+    // reset is exercised with a genuine mid-stream reset — a clean EOF from
+    // a lived connection would take the healthy-rotation branch instead
+    // (pinned separately below).
     stream3.send(`id: 3000-0\ndata: ${JSON.stringify(ledgerEvent("sig-3:0", 30))}\n\n`);
     now = 50; // the connection has now lived 50 ms of the 30 ms reset window
-    stream3.close(); // clean server close
-    // the 700 s schedule must be replaced by the reset backoff ladder
+    stream3.error(); // genuine reset — the ladder path, never the rotation
     await waitFor(() => clock.due().includes(1000), "reset backoff armed");
     expect(clock.due()).toEqual([1000]);
     expect(statuses).toContain("offline");
@@ -604,6 +613,158 @@ test("schema_violated_frames_are_skipped_never_rendered_and_never_stall", async 
     await waitFor(() => events.length === 2, "valid frames delivered");
     expect(events.map((e) => e.eventId)).toEqual(["sig-3:0", "sig-4:0"]);
     expect(warnings.length).toBeGreaterThanOrEqual(2); // honest: skips are logged
+  } finally {
+    handle.close();
+    restore();
+  }
+});
+
+// --- fix round 1: rotation-vs-ladder routing, per-row retry, gap-fill guard --
+
+test("clean_eof_while_live_rotates_immediately_without_offline", async () => {
+  const calls: Call[] = [];
+  const clock = manualClock();
+  const ev = ledgerEvent("sig-10:0", 40);
+  const stream1 = openStream();
+  const stream2 = openStream();
+  let opens = 0;
+  let now = 0;
+  const sse = createSse({
+    fetch: async (input, init) => {
+      opens += 1;
+      calls.push({ url: String(input), init: init ?? {} });
+      return opens === 1 ? stream1.response() : stream2.response();
+    },
+    schedule: clock.schedule,
+    gapFill: async () => gapOk([]),
+    now: () => now,
+    liveResetMs: 30,
+  });
+  const statuses: StreamStatus[] = [];
+  const events: LedgerEvent[] = [];
+  const handle = sse.connect("pol-5", (e) => events.push(e), { onStatus: (s) => statuses.push(s) });
+  try {
+    stream1.send(`id: 4000-0\ndata: ${JSON.stringify(ev)}\n\n`);
+    await waitFor(() => events.length === 1, "frame delivered");
+    now = 60; // lived 60 ms of the 30 ms window: a healthy, live connection
+    // the relay's own 700 s soft-close winning the race lands here as a
+    // clean EOF — it must join the healthy rotation, not the ladder
+    stream1.close();
+    await waitFor(() => calls.length === 2, "immediate rotation reconnect");
+    expect(statuses).not.toContain("offline");
+    // the rotation resumes from the last frame id and arms the next fixed
+    // 700 s schedule — no backoff entry anywhere
+    expect(headersOf(calls[1]!)["last-event-id"]).toBe("4000-0");
+    expect(clock.due()).toEqual([700_000]);
+  } finally {
+    handle.close();
+  }
+});
+
+test("clean_eof_before_the_live_window_still_takes_the_ladder", async () => {
+  const calls: Call[] = [];
+  const clock = manualClock();
+  const stream1 = openStream();
+  const stream2 = openStream();
+  let opens = 0;
+  const sse = createSse({
+    fetch: async (input, init) => {
+      opens += 1;
+      calls.push({ url: String(input), init: init ?? {} });
+      return opens === 1 ? stream1.response() : stream2.response();
+    },
+    schedule: clock.schedule,
+    gapFill: async () => gapOk([]),
+    now: () => 0, // the connection never lives past the reset window
+    liveResetMs: 30,
+  });
+  const statuses: StreamStatus[] = [];
+  const handle = sse.connect("pol-6", () => {}, { onStatus: (s) => statuses.push(s) });
+  try {
+    await waitFor(() => statuses.includes("connected"), "first connection open");
+    // an abnormally early clean close is a drop, not a rotation
+    stream1.close();
+    await waitFor(() => clock.due().includes(1000), "ladder armed");
+    expect(clock.due()).toEqual([1000]);
+    expect(statuses).toContain("offline");
+  } finally {
+    handle.close();
+  }
+});
+
+test("mid_stream_reset_still_takes_the_ladder", async () => {
+  const calls: Call[] = [];
+  const clock = manualClock();
+  let now = 0;
+  const stream1 = openStream();
+  const sse = createSse({
+    fetch: async (input, init) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      return stream1.response();
+    },
+    schedule: clock.schedule,
+    gapFill: async () => gapOk([]),
+    now: () => now,
+    liveResetMs: 30,
+  });
+  const statuses: StreamStatus[] = [];
+  const handle = sse.connect("pol-7", () => {}, { onStatus: (s) => statuses.push(s) });
+  try {
+    stream1.send(`id: 5000-0\ndata: ${JSON.stringify(ledgerEvent("sig-11:0", 50))}\n\n`);
+    await waitFor(() => statuses.includes("connected"), "connection live");
+    now = 60; // lived past the window — a THROW still must not rotate
+    stream1.error();
+    await waitFor(() => clock.due().includes(1000), "ladder armed");
+    expect(clock.due()).toEqual([1000]);
+    expect(statuses).toContain("offline");
+    expect(statuses.filter((s) => s === "connected").length).toBe(1); // no silent rotation
+  } finally {
+    handle.close();
+  }
+});
+
+test("health_row_retries_exactly_two", async () => {
+  const sleeps: number[] = [];
+  let attempts = 0;
+  const api = createApi({
+    fetch: async () => {
+      attempts += 1;
+      return Response.json({ error: "VenueReadStale" }, { status: 503 });
+    },
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  const res = await api.health();
+  // §4 row 12 pins /api/health at 5xx ×2 — every other row stays ×3
+  expect(attempts).toBe(3); // initial attempt + exactly 2 retries
+  expect(sleeps).toEqual([500, 1000]);
+  expect(res).toMatchObject({ ok: false, reason: "transport", status: 503 });
+});
+
+test("null_cursor_gap_fill_is_skipped_snapshot_is_the_truth", async () => {
+  const { warnings, restore } = captureWarn();
+  const stream = openStream();
+  const gapFillCalls: Array<{ policy: string; cursor: string | null }> = [];
+  const sse = createSse({
+    fetch: async () => stream.response(),
+    schedule: manualClock().schedule,
+    gapFill: async (policy, cursor) => {
+      gapFillCalls.push({ policy, cursor });
+      return gapOk([]);
+    },
+  });
+  const events: LedgerEvent[] = [];
+  const handle = sse.connect("pol-8", (e) => events.push(e));
+  try {
+    // the first frame's payload fails the schema: the stream id advances but
+    // no event is ever delivered, so the later gap has no ledger cursor
+    stream.send(`id: 6000-0\ndata: ${JSON.stringify({ ...ledgerEvent("sig-12:0", 60), kind: "Bogus" })}\n\n`);
+    stream.send(`id: 6000-2\ndata: ${JSON.stringify(ledgerEvent("sig-12:1", 61))}\n\n`);
+    await waitFor(() => events.length === 1, "valid frame delivered");
+    // row 11's truth rule: without a delivered event there is no cursor to
+    // fill from — paging /api/events would read the OLDEST page, not the gap
+    expect(gapFillCalls.length).toBe(0);
   } finally {
     handle.close();
     restore();

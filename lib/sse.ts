@@ -3,8 +3,11 @@
 // gap forces GET /api/events gap-fill from the last ledger cursor) and the
 // 1 s→30 s exponential reconnect backoff that resets after 5 s live. The
 // reconnect schedule is the app's ONE permitted timer (F-2, Plan 3 Global
-// Constraints): a fixed 700 s client schedule against the server's 800 s
-// window — the server `retry:` hint is parsed and deliberately ignored.
+// Constraints): a fixed 700 s client schedule; the deployed relay
+// soft-closes its own window at the same 700 s (services/relay.ts
+// softCloseMs), so a server-won rotation arrives as a clean EOF and joins
+// the healthy rotation path instead of the backoff ladder. The server
+// `retry:` hint is parsed and deliberately ignored.
 // Transport only: parsed LedgerEvents flow to `onEvent` (the caller
 // dispatches them into lib/store.ts) and the status surface styles the §3
 // status line — it never changes taxonomy state, and no other part of the
@@ -136,7 +139,6 @@ export function createSse(deps: SseDeps = {}): { connect(policy: string, onEvent
     async function open(): Promise<void> {
       if (closed) return;
       abort = new AbortController();
-      const wasScheduled = scheduledReconnect;
       scheduledReconnect = false;
       const headers: Record<string, string> = lastId ? { "last-event-id": lastId } : {};
       let res: Response;
@@ -150,20 +152,26 @@ export function createSse(deps: SseDeps = {}): { connect(policy: string, onEvent
       status("connected");
       connectedNow = true;
       // THE fixed schedule (F-2): reconnect at 700 s into every live
-      // connection, before the server's 800 s window closes it.
+      // connection — matching the relay's own 700 s soft-close, whichever
+      // wins the per-rotation race; the loser case (clean server EOF) is
+      // routed through the same healthy rotation in drop().
       cancelScheduled = rt.schedule(() => {
         scheduledReconnect = true;
         abort?.abort();
       }, rt.reconnectMs);
+      let cleanEof = false;
       try {
-        await read(res.body);
+        cleanEof = await read(res.body);
       } catch {
-        // abort/transport drop — both handled by drop()
+        cleanEof = false; // abort/transport drop — handled by drop()
       }
-      return drop(openedAt);
+      return drop(openedAt, cleanEof);
     }
 
-    async function read(body: ReadableStream<Uint8Array>): Promise<void> {
+    /** true iff the stream ended with a clean EOF (`done`), not a throw. A
+     * scheduled-reconnect abort surfaces here as `done` too (the reader is
+     * cancelled), which is fine: drop() routes that by its own flag. */
+    async function read(body: ReadableStream<Uint8Array>): Promise<boolean> {
       const signal = abort!.signal;
       const reader = body.getReader();
       const cancel = () => void reader.cancel().catch(() => {});
@@ -174,7 +182,7 @@ export function createSse(deps: SseDeps = {}): { connect(policy: string, onEvent
       try {
         for (;;) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) return true;
           parser.feed(decoder.decode(value, { stream: true }));
         }
       } finally {
@@ -216,6 +224,15 @@ export function createSse(deps: SseDeps = {}): { connect(policy: string, onEvent
      * logged and left to the next gap or reconnect: never a retry loop. */
     async function fillGap(): Promise<void> {
       if (filling || closed) return;
+      if (!lastEvent) {
+        // Row 11's truth rule: with no delivered event there is no ledger
+        // cursor to fill from (reachable when every frame before the gap
+        // failed JSON/schema parse — ids advance, nothing parsed). Paging
+        // /api/events without a cursor would read the OLDEST page, not the
+        // gap; the snapshot / initial events load is the truth. Skip.
+        pendingGap = false;
+        return;
+      }
       filling = true;
       try {
         while (!closed) {
@@ -240,21 +257,24 @@ export function createSse(deps: SseDeps = {}): { connect(policy: string, onEvent
       }
     }
 
-    function drop(openedAt?: number): void {
+    function drop(openedAt?: number, cleanEof = false): void {
       cancelScheduled?.();
       cancelScheduled = null;
       abort = null;
       connectedNow = false;
       if (closed) return;
-      if (scheduledReconnect) {
-        // the 700 s schedule fired: healthy rotation — resume immediately
-        // with the cursor, ladder stays reset
+      const lived = openedAt === undefined ? 0 : rt.now() - openedAt;
+      if (scheduledReconnect || (cleanEof && lived >= rt.liveResetMs)) {
+        // healthy rotation: the fixed 700 s schedule fired, or the relay's
+        // own 700 s soft-close won the race (clean EOF from a lived
+        // connection). Resume immediately with the cursor; the ladder stays
+        // reset and the offline banner never shows. Genuine resets (throws)
+        // and abnormally early clean closes keep the ladder.
         failures = 0;
         void open();
         return;
       }
-      const liveMs = openedAt === undefined ? 0 : rt.now() - openedAt;
-      if (liveMs >= rt.liveResetMs) failures = 0;
+      if (lived >= rt.liveResetMs) failures = 0;
       failures += 1;
       const delay = Math.min(rt.backoffBaseMs * 2 ** (failures - 1), rt.backoffMaxMs);
       status("offline");

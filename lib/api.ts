@@ -125,6 +125,7 @@ export interface ApiDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
+// §4 default transport retry budget (most rows: "5xx ×3 backoff").
 const MAX_RETRIES = 3;
 const BACKOFF_BASE_MS = 500;
 
@@ -165,6 +166,9 @@ async function request<T>(
   schema: z.ZodType<T>,
   url: string,
   init?: RequestInit,
+  // per-row retry budget (§4 table): every row is ×3 except row 12
+  // /api/health, pinned at ×2
+  maxRetries: number = MAX_RETRIES,
 ): Promise<Fetched<T>> {
   let attempt = 0;
   for (;;) {
@@ -172,20 +176,20 @@ async function request<T>(
     try {
       res = await deps.fetch(url, init);
     } catch (err) {
-      if (attempt < MAX_RETRIES) {
+      if (attempt < maxRetries) {
         attempt += 1;
         await deps.sleep(BACKOFF_BASE_MS * 2 ** (attempt - 1));
         continue;
       }
-      return { ok: false, reason: "transport", detail: `network error after ${MAX_RETRIES} retries: ${detailOf(err)}` };
+      return { ok: false, reason: "transport", detail: `network error after ${maxRetries} retries: ${detailOf(err)}` };
     }
     if (res.status >= 500) {
-      if (attempt < MAX_RETRIES) {
+      if (attempt < maxRetries) {
         attempt += 1;
         await deps.sleep(BACKOFF_BASE_MS * 2 ** (attempt - 1));
         continue;
       }
-      return { ok: false, reason: "transport", status: res.status, detail: `server error ${res.status} after ${MAX_RETRIES} retries` };
+      return { ok: false, reason: "transport", status: res.status, detail: `server error ${res.status} after ${maxRetries} retries` };
     }
     // 4xx is malformed input or an unknown route — a boundary fact, rendered
     // per §7; retrying it would only repeat the answer.
@@ -282,7 +286,8 @@ export function createApi(deps: ApiDeps = {}): BelayApi {
     policy: (input) => request(d, Schemas.policy, "/api/policy", post(input)),
     rescue: (input) => request(d, Schemas.rescue, "/api/rescue", post(input)),
     kill: (input) => request(d, Schemas.kill, "/api/kill", post(input)),
-    health: () => request(d, Schemas.health, "/api/health", GET_INIT),
+    // §4 row 12: health is "5xx ×2" — the only row off the ×3 default
+    health: () => request(d, Schemas.health, "/api/health", GET_INIT, 2),
     venueFinding: () => request(d, Schemas.venueFinding, "/api/venue-finding", GET_INIT),
     delegateBuild: (mode, rope, owner) =>
       request(d, Schemas.delegateBuild, "/api/delegate/build", post(rope ? { mode, owner, rope } : { mode, owner })),
