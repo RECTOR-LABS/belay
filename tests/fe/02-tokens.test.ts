@@ -110,7 +110,11 @@ test("token spine exposes the Plan 3 interface variables (dark-only)", () => {
     "radius-control",
     "radius-card",
     "radius-sheet",
+    "control-sm",
+    "control-md",
+    "control-lg",
     "ease-standard",
+    "text-h1",
     "text-label",
     "text-micro",
   ];

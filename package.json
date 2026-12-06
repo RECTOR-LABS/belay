@@ -7,7 +7,7 @@
     "test": "node --test tests/guardian/11-known-answer.test.ts",
     "test:be": "node --test tests/be/",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint app components",
+    "lint": "eslint app components hooks",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

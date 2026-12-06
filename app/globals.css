@@ -69,6 +69,12 @@
   --text-h1: 1.75rem;
   --text-label: 0.6875rem;
   --text-micro: 0.625rem;
+
+  /* Control heights (§10): sm 32 chips/status line/table header, md 40
+     inputs/secondary buttons/table rows, lg 48 primary CTAs/mobile targets. */
+  --control-sm: 32px;
+  --control-md: 40px;
+  --control-lg: 48px;
 }
 
 @theme inline {
@@ -114,6 +120,11 @@
   --text-label--letter-spacing: 0.08em;
   --text-micro: var(--text-micro);
   --text-micro--line-height: 1.3;
+  --spacing-control-sm: var(--control-sm);
+  --spacing-control-md: var(--control-md);
+  --spacing-control-lg: var(--control-lg);
+  /* §10 pulse: 1.2 s loop, opacity only, the one standard easing. */
+  --animate-pulse: pulse-standard 1.2s var(--ease-standard) infinite;
 
   /*
     shadcn semantic slots — aliases onto the spine, never a second palette.
@@ -167,6 +178,17 @@
   h5,
   h6 {
     font-family: var(--font-grotesk);
+  }
+}
+
+/* §10 pulse — the single loading pulse: 1.2 s loop, opacity only. */
+@keyframes pulse-standard {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
   }
 }
 
