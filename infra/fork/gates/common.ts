@@ -163,6 +163,43 @@ export function encodeInstruction(name, args) {
   return Buffer.from(coder.instruction.encode(name, args));
 }
 
+// Order-ix builder shared by the G-6/G-7 gates (both gates' legs call this
+// one function) — the `order` account group per the IDL (signer, policy,
+// authority_pda, trader, market orderbook, perp asset map, log authority,
+// global configuration, hawkeye, phoenix, gti, atb, spline). u64 args
+// (notional_usd_cents) must be BNs: the borsh layout calls src.toArrayLike
+// directly, so a plain number throws.
+export const RISK_INCREASING_ARGS = {
+  market: pk(SOL_PERP_MARKET),
+  side: { Long: {} },
+  notional_usd_cents: new BN(1_000), // $10.00 — risk-increasing, well under every rope cap
+  risk_class: { RiskIncreasing: {} },
+  kind: { Market: {} },
+  limit_price_q64: null,
+};
+
+export function orderIx(signer, owner) {
+  return new TransactionInstruction({
+    programId: pk(GUARDIAN),
+    keys: [
+      { pubkey: pk(signer), isSigner: true, isWritable: false },
+      { pubkey: pk(policyPda(owner)), isSigner: false, isWritable: true },
+      { pubkey: pk(authorityPda(owner)), isSigner: false, isWritable: true },
+      { pubkey: pk(traderAccountPda(owner)), isSigner: false, isWritable: true },
+      { pubkey: pk(SOL_PERP_MARKET), isSigner: false, isWritable: true },
+      { pubkey: pk(PERP_ASSET_MAP), isSigner: false, isWritable: true },
+      { pubkey: pk(LOG_AUTHORITY), isSigner: false, isWritable: false },
+      { pubkey: pk(GLOBAL_CONFIGURATION), isSigner: false, isWritable: true },
+      { pubkey: pk(HAWKEYE), isSigner: false, isWritable: false },
+      { pubkey: pk(PHOENIX), isSigner: false, isWritable: false },
+      { pubkey: pk(GTI), isSigner: false, isWritable: true },
+      { pubkey: pk(ATB), isSigner: false, isWritable: true },
+      { pubkey: pk(SPLINE), isSigner: false, isWritable: true },
+    ],
+    data: encodeInstruction("order", { o: RISK_INCREASING_ARGS }),
+  });
+}
+
 // Decodes every guardian event carried in an RPC transaction's log messages.
 export function guardianEvents(logMessages) {
   const events = [];

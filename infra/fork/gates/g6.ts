@@ -8,68 +8,21 @@
 // GATE_AGENT_KEYPAIR=<path> (the demo agent wallet the timed session created
 // fork-side, per the add_pda_trader/add_agent pattern).
 import { strict as assert } from "node:assert";
-import { Keypair, TransactionInstruction } from "@solana/web3.js";
+import { Keypair } from "@solana/web3.js";
 import { readFileSync } from "node:fs";
 import {
-  ATB,
-  authorityPda,
   freshWallet,
-  GTI,
   guardianEvents,
-  GUARDIAN,
-  HAWKEYE,
-  LOG_AUTHORITY,
-  GLOBAL_CONFIGURATION,
-  encodeInstruction,
-  PERP_ASSET_MAP,
-  PHOENIX,
+  orderIx,
   pk,
-  policyPda,
   preflight,
   runGate,
   sendAndConfirm,
   sendExpectingOutcome,
-  SOL_PERP_MARKET,
-  SPLINE,
-  traderAccountPda,
   assertOracleBinding,
   enumVariantName,
 } from "./common.ts";
 import { assertStagedPolicy } from "./trip-close.ts";
-
-const RISK_INCREASING_ARGS = {
-  market: pk(SOL_PERP_MARKET),
-  side: { Long: {} },
-  notional_usd_cents: 1_000, // $10.00 — risk-increasing, well under every rope cap
-  risk_class: { RiskIncreasing: {} },
-  kind: { Market: {} },
-  limit_price_q64: null,
-};
-
-// `order` account group — the orderIx shape (signer, policy, authority_pda,
-// trader, market orderbook, perp asset map, log authority, global
-// configuration, hawkeye, phoenix, gti, atb, spline).
-function orderIx(signer, owner) {
-  return new TransactionInstruction({
-    programId: pk(GUARDIAN),
-    keys: [
-      { pubkey: pk(signer), isSigner: true, isWritable: false },
-      { pubkey: pk(policyPda(owner)), isSigner: false, isWritable: true },
-      { pubkey: pk(authorityPda(owner)), isSigner: false, isWritable: true },
-      { pubkey: pk(traderAccountPda(owner)), isSigner: false, isWritable: true },
-      { pubkey: pk(SOL_PERP_MARKET), isSigner: false, isWritable: true },
-      { pubkey: pk(PERP_ASSET_MAP), isSigner: false, isWritable: true },
-      { pubkey: pk(LOG_AUTHORITY), isSigner: false, isWritable: false },
-      { pubkey: pk(GLOBAL_CONFIGURATION), isSigner: false, isWritable: true },
-      { pubkey: pk(HAWKEYE), isSigner: false, isWritable: false },
-      { pubkey: pk(PHOENIX), isSigner: false, isWritable: false },
-      { pubkey: pk(GTI), isSigner: false, isWritable: true },
-      { pubkey: pk(ATB), isSigner: false, isWritable: true },
-      { pubkey: pk(SPLINE), isSigner: false, isWritable: true },
-    ],
-    data: encodeInstruction("order", { o: RISK_INCREASING_ARGS }),
-  });
-}
 
 // A §7 refusal is a SUCCESSFUL transaction carrying the typed Refusal event.
 function expectRefusal(rec, reason) {

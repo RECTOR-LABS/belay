@@ -12,69 +12,25 @@
 // agent the orders are signed with — add_pda_trader pattern, fork-created).
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { Keypair, TransactionInstruction } from "@solana/web3.js";
+import { Keypair } from "@solana/web3.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ATB,
-  authorityPda,
   freshWallet,
-  GTI,
   guardianEvents,
-  GUARDIAN,
-  HAWKEYE,
-  LOG_AUTHORITY,
-  GLOBAL_CONFIGURATION,
-  encodeInstruction,
-  PERP_ASSET_MAP,
-  PHOENIX,
+  orderIx,
   pk,
-  policyPda,
   preflight,
   runGate,
   sendAndConfirm,
   sendExpectingOutcome,
   sleep,
-  SOL_PERP_MARKET,
-  SPLINE,
-  traderAccountPda,
   loadPolicy,
   enumVariantName,
   assertOracleBinding,
 } from "./common.ts";
 import { assertStagedPolicy, ensureFlightStaged } from "./trip-close.ts";
-
-function orderIx(signer, owner) {
-  return new TransactionInstruction({
-    programId: pk(GUARDIAN),
-    keys: [
-      { pubkey: pk(signer), isSigner: true, isWritable: false },
-      { pubkey: pk(policyPda(owner)), isSigner: false, isWritable: true },
-      { pubkey: pk(authorityPda(owner)), isSigner: false, isWritable: true },
-      { pubkey: pk(traderAccountPda(owner)), isSigner: false, isWritable: true },
-      { pubkey: pk(SOL_PERP_MARKET), isSigner: false, isWritable: true },
-      { pubkey: pk(PERP_ASSET_MAP), isSigner: false, isWritable: true },
-      { pubkey: pk(LOG_AUTHORITY), isSigner: false, isWritable: false },
-      { pubkey: pk(GLOBAL_CONFIGURATION), isSigner: false, isWritable: true },
-      { pubkey: pk(HAWKEYE), isSigner: false, isWritable: false },
-      { pubkey: pk(PHOENIX), isSigner: false, isWritable: false },
-      { pubkey: pk(GTI), isSigner: false, isWritable: true },
-      { pubkey: pk(ATB), isSigner: false, isWritable: true },
-      { pubkey: pk(SPLINE), isSigner: false, isWritable: true },
-    ],
-    data: encodeInstruction("order", {
-      o: {
-        market: pk(SOL_PERP_MARKET),
-        side: { Long: {} },
-        notional_usd_cents: 1_000,
-        risk_class: { RiskIncreasing: {} },
-        kind: { Market: {} },
-        limit_price_q64: null,
-      },
-    }),
-  });
-}
 
 function control(action) {
   execFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "pyth-pusher", "control.sh"), [action], { stdio: "inherit" });
