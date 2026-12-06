@@ -258,6 +258,7 @@ Every response body validates against a shared Zod schema; every number carries 
 | `GET /api/stream?policy=<pda>` (SSE) | `Last-Event-ID` cursor | text/event-stream; resume by cursor; reconnect before 800 s |
 | `GET /api/health` | — | 200 `{ledgerLag, daemonHeartbeat, cursorLag, freshness}` |
 | `GET /api/venue-finding` | — | 200 the recorded G-7 venue finding (§13), `null` until measured |
+| `POST /api/csp-report` | browser CSP violation report — `{"csp-report": {…}}` or Report-To `{"body": {…}}`; legacy `application/csp-report` accepted | **deploy-hardening (2026-12-06)**, outside the §8.1 taxonomy (no FE consumer): 204 No Content, empty body; body > 64 KiB → 413; malformed JSON / wrong shape → 400; non-POST → 405; never 5xx on bad input, never reflects the payload; no auth, no persistence — one structured log line per violation with the blocked target reduced to scheme+host |
 
 **8.1 Response taxonomy — three classes.** (i) **Import/validation rejections** — HTTP 400/422, malformed request, schema violation. (ii) **Terminal gate failures** — HTTP 200 with `outcome: refused` and a typed `refusal_reason` from §6 (domain outcomes are 200; a refusal is product data, not an HTTP error). (iii) **Normal receipts** — HTTP 200 with a full §8.2 receipt, including `outcome: unknown` where the chain state is genuinely ambiguous (expired/ambiguous tx confirmation, `07` §4.1 confirmation semantics) — never a guessed state.
 
