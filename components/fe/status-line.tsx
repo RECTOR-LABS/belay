@@ -1,4 +1,5 @@
 import { Activity, CircleAlert, Radio } from "lucide-react";
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 /*
@@ -20,7 +21,7 @@ export function StatusLine({
     <div
       role="status"
       aria-live="polite"
-      className="flex h-8 items-center gap-3 text-[0.6875rem] uppercase tracking-[0.08em]"
+      className="flex h-8 items-center gap-3 text-label uppercase"
     >
       <span className="inline-flex items-center gap-1">
         <Radio aria-hidden className="size-3" />
@@ -28,12 +29,12 @@ export function StatusLine({
       </span>
       <span className="text-text-muted">As-of {asOf ?? "—"}</span>
       {network === "mainnet-fork" ? (
-        <span className="inline-flex items-center gap-1 rounded-[2px] border border-risk-medium/40 bg-accent-subtle px-1.5 py-0.5 normal-case text-risk-medium">
+        <span className="inline-flex items-center gap-1 rounded-chip border border-risk-medium/40 bg-accent-subtle px-1.5 py-0.5 normal-case text-risk-medium">
           <CircleAlert aria-hidden className="size-3" />
           Fork · mainnet-fork data
         </span>
       ) : null}
-      <span className="inline-flex items-center gap-1 rounded-[2px] border border-border px-1.5 py-0.5 normal-case text-text-muted">
+      <span className="inline-flex items-center gap-1 rounded-chip border border-border px-1.5 py-0.5 normal-case text-text-muted">
         <Activity aria-hidden className="size-3" />
         Beta · unaudited
       </span>
@@ -45,16 +46,16 @@ export function StatusLine({
 export function TopBar({ children }: { children?: ReactNode }) {
   return (
     <header className="flex h-12 items-center gap-4 border-b border-border px-4">
-      <a
+      <Link
         href="/"
         className="font-mono text-base font-medium tracking-tight lowercase"
       >
         belay
-      </a>
+      </Link>
       {children}
       <button
         type="button"
-        className="ml-auto h-8 rounded-[3px] border border-border px-3 text-sm transition-opacity duration-150 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-accent"
+        className="ml-auto h-8 rounded-control border border-border px-3 text-sm transition-opacity duration-150 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-accent"
       >
         Connect wallet
       </button>
