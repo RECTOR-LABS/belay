@@ -18,6 +18,12 @@ const EnvSchema = z.object({
   // trip-close keeper (SPEC-BE §9). Mainnet Helius URL is NOT stored here —
   // FORK_MAINNET_RPC_URL (infra fork preflight) covers that surface.
   SOLANA_RPC_ENDPOINT: z.string().url(),
+  // Alert fan-out sink credentials (Task 11, §9 delivery semantics):
+  // NAMES only here — values live in the per-repo .env (gitignored, §1
+  // Secrets). Optional: a deployment may ship without fan-out wired.
+  DISCORD_WEBHOOK_URL: z.string().url().optional(),
+  TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
+  TELEGRAM_CHAT_ID: z.string().min(1).optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -30,6 +36,9 @@ export function env(
     UPSTASH_REDIS_REST_URL: source.UPSTASH_REDIS_REST_URL,
     UPSTASH_REDIS_REST_TOKEN: source.UPSTASH_REDIS_REST_TOKEN,
     SOLANA_RPC_ENDPOINT: source.SOLANA_RPC_ENDPOINT,
+    DISCORD_WEBHOOK_URL: source.DISCORD_WEBHOOK_URL,
+    TELEGRAM_BOT_TOKEN: source.TELEGRAM_BOT_TOKEN,
+    TELEGRAM_CHAT_ID: source.TELEGRAM_CHAT_ID,
   });
   if (!result.success) {
     const missing = result.error.issues
