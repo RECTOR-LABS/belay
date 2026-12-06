@@ -26,6 +26,7 @@ import { createVenueAdapter } from "../services/venue/index.ts";
 import type { VenueAdapter } from "../services/venue/types.ts";
 import { startKeeper, rpcSignatureSweep, type KeeperPolicy, type TripCloser, type SignatureSweep } from "./keeper.ts";
 import { startSubscriber, type TrackedPolicy } from "./subscriber.ts";
+import { createPythPusher } from "./pyth-pusher.ts";
 import { runLeaderElection, upstashControlClient, type ControlClient, type LeaderHandle } from "./leader.ts";
 import { systemClock, type Clock } from "./clock.ts";
 
@@ -194,7 +195,15 @@ export function createDaemon(cfg: DaemonConfig, transports: DaemonTransports): D
 }
 
 export async function main(transports: DaemonTransports, source: Record<string, string | undefined> = process.env): Promise<void> {
-  const handle = createDaemon(daemonConfigFromEnv(source), transports);
+  // Task 10 registration: default-mount the real fork Pyth pusher. The mount
+  // itself stays fork-only — createDaemon loads it only when
+  // network === "mainnet-fork" AND FORK_RPC_URL is configured, and the job
+  // refuses to construct off mainnet-fork on its own; a launcher may still
+  // inject a custom factory (e.g. a stub) via transports.pusherFactory.
+  const handle = createDaemon(daemonConfigFromEnv(source), {
+    ...transports,
+    pusherFactory: transports.pusherFactory ?? createPythPusher,
+  });
   const shutdown = (signal: string) => {
     console.error(`daemon: ${signal} — draining in-flight work (grace ${SHUTDOWN_GRACE_MS} ms)`);
     void handle.stop().then((drained) => {

@@ -48,10 +48,15 @@ export function upstashControlClient(
   if (!url || !token) throw new Error("Missing UPSTASH_REDIS_REST_URL/TOKEN (daemon/leader.ts)");
   return {
     async setIfAbsent(key, value, ttlSeconds) {
+      // ttlSeconds ≤ 0 = no expiry (mem-control semantics): state-bearing
+      // keys initialize without TTL (§9 — eviction off); leases always pass
+      // a positive TTL.
+      const cmd = ["SET", key, value, "NX"];
+      if (ttlSeconds > 0) cmd.push("EX", String(ttlSeconds));
       const res = await fetch(url, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(["SET", key, value, "NX", "EX", String(ttlSeconds)]),
+        body: JSON.stringify(cmd),
       });
       if (!res.ok) throw new Error(`Upstash SET failed: ${res.status}`);
       const body = (await res.json()) as { result?: string | null; error?: string };
