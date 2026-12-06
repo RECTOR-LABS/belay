@@ -20,6 +20,9 @@
     "types": [
       "node"
     ],
+    "paths": {
+      "@/*": ["./*"]
+    },
     "allowJs": true,
     "plugins": [
       {
@@ -36,6 +39,7 @@
     "db/**/*.ts",
     "drizzle.config.ts",
     "tests/be/**/*.ts",
+    "tests/fe/**/*.ts",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],

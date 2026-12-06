@@ -17,3 +17,6 @@ target/
 
 # TypeScript incremental build info
 tsconfig.tsbuildinfo
+
+# Playwright
+/test-results/

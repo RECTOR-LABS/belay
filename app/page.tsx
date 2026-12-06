@@ -1,7 +1,6 @@
-export default function Home() {
-  return (
-    <main className="flex min-h-screen items-center justify-center">
-      <p>belay</p>
-    </main>
-  );
+import { screen } from "@/app/screen";
+
+export const metadata = { title: "belay" };
+export default function Page() {
+  return screen('The live instrument', 'The Phoenix rule, one live demo Guardian and the rope sentence land here (journey task).');
 }

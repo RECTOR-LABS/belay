@@ -1,0 +1,56 @@
+// Task 1 (Plan 3): the twelve-route IA table — SPEC-UIUX §2. No other routes:
+// an unknown URL renders the not-found screen. Stubs only — no API, no fork.
+import { test, expect } from "@playwright/test";
+import { globSync } from "node:fs";
+
+const routes: Array<[string, string]> = [
+  ["/", "The live instrument"],
+  ["/connect", "Connect or paste"],
+  ["/account/new", "Create trader account"],
+  ["/setup/rope", "Setup — rope"],
+  ["/setup/limits", "Setup — limits"],
+  ["/setup/confirm", "Before you arm"],
+  ["/armed", "Armed"],
+  ["/activity", "Activity"],
+  ["/activity/evt-demo-1", "Event detail"],
+  ["/agents", "Agent allowlist"],
+  ["/replay", "Replay"],
+];
+
+for (const [path, heading] of routes) {
+  test(`renders ${path}`, async ({ page }) => {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(heading);
+  });
+}
+
+test("the route table is closed: no other page routes exist", async () => {
+  const pages = globSync("app/**/page.tsx").sort();
+  expect(pages).toEqual(
+    routes
+      .map(([p]) =>
+        p === "/"
+          ? "app/page.tsx"
+          : p.endsWith("/activity/evt-demo-1")
+            ? "app/activity/[id]/page.tsx"
+            : `app${p}/page.tsx`,
+      )
+      .sort(),
+  );
+});
+
+test("status line is present with fork and beta chips", async ({ page }) => {
+  await page.goto("/");
+  const status = page.getByRole("status");
+  await expect(status).toContainText("Fork · mainnet-fork data");
+  await expect(status).toContainText("Beta · unaudited");
+  await expect(status).toContainText("Stream");
+});
+
+test("unknown route renders the 404 screen", async ({ page }) => {
+  const response = await page.goto("/nope");
+  expect(response?.status()).toBe(404);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Page not found",
+  );
+});

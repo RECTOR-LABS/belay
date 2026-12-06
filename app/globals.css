@@ -1,1 +1,46 @@
 @import "tailwindcss";
+
+/*
+  Design tokens — SPEC-UIUX §1a/§10 semantic spine (dark-default, U-2).
+  Values are the recommended defaults; raw colour utilities are banned
+  elsewhere (anti-slop 5).
+*/
+:root {
+  --background: oklch(0.13 0.006 270);
+  --surface: oklch(0.16 0.006 270);
+  --surface-raised: oklch(0.19 0.006 270);
+  --overlay: oklch(0.22 0.007 270);
+  --border: oklch(0.24 0.01 270);
+  --text: oklch(0.93 0.004 270);
+  --text-secondary: oklch(0.72 0.004 270);
+  --text-muted: oklch(0.58 0.004 270);
+  --text-faint: oklch(0.45 0.004 270);
+  --accent: oklch(0.66 0.19 35);
+  --accent-ink: oklch(0.18 0.02 35);
+  --accent-subtle: oklch(0.66 0.19 35 / 0.14);
+  --risk-medium: oklch(0.78 0.14 85);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-overlay: var(--overlay);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-text-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-subtle: var(--accent-subtle);
+  --color-risk-medium: var(--risk-medium);
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+  --font-grotesk: var(--font-space-grotesk), sans-serif;
+}
+
+body {
+  background: var(--background);
+  color: var(--text);
+  font-family: var(--font-mono);
+}
