@@ -123,6 +123,12 @@ export interface ApiDeps {
   /** Transport backoff wait (§4: retry with exponential backoff). Awaited
    * delay only — it schedules no state; injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
+  /** Absolute origin for server-component callers. A server fetch cannot use
+   * a relative URL, and /armed's initial §4 fetches are server-side (the
+   * SPEC-FE §10 first-paint pin, pre-approved seam: lib/api.ts + route
+   * bodies). Browser callers keep relative URLs — the app-wide `api` below
+   * sets nothing, so Playwright's browser-context mocking stays exact. */
+  baseUrl?: string;
 }
 
 // §4 default transport retry budget (most rows: "5xx ×3 backoff").
@@ -251,25 +257,29 @@ export function createApi(deps: ApiDeps = {}): BelayApi {
     fetch: deps.fetch ?? fetch.bind(globalThis),
     sleep: deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
   };
+  const base = deps.baseUrl?.replace(/\/+$/, "") ?? "";
+  const url = (path: string) => `${base}${path}`;
   // Row 7: submit is single-flight, double-submit blocked — the second call
   // returns a typed failure without touching the wire.
   let submitInFlight: Promise<Fetched<Receipt>> | null = null;
 
   return {
-    state: (policy) => request(d, Schemas.state, `/api/state?policy=${encodeURIComponent(policy)}`, GET_INIT),
-    positions: (policy) => request(d, Schemas.positions, `/api/positions?policy=${encodeURIComponent(policy)}`, GET_INIT),
-    rope: (policy) => request(d, Schemas.rope, `/api/rope?policy=${encodeURIComponent(policy)}`, GET_INIT),
+    state: (policy) => request(d, Schemas.state, url(`/api/state?policy=${encodeURIComponent(policy)}`), GET_INIT),
+    positions: (policy) => request(d, Schemas.positions, url(`/api/positions?policy=${encodeURIComponent(policy)}`), GET_INIT),
+    rope: (policy) => request(d, Schemas.rope, url(`/api/rope?policy=${encodeURIComponent(policy)}`), GET_INIT),
     events: (policy, cursor, limit) =>
       request(
         d,
         Schemas.events,
-        `/api/events?policy=${encodeURIComponent(policy)}` +
-          (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "") +
-          (limit !== undefined ? `&limit=${limit}` : ""),
+        url(
+          `/api/events?policy=${encodeURIComponent(policy)}` +
+            (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "") +
+            (limit !== undefined ? `&limit=${limit}` : ""),
+        ),
         GET_INIT,
       ),
-    refusals: (policy) => request(d, Schemas.refusals, `/api/refusals?policy=${encodeURIComponent(policy)}`, GET_INIT),
-    orderBuild: (intent) => request(d, Schemas.ordersBuild, "/api/orders/build", post(intent)),
+    refusals: (policy) => request(d, Schemas.refusals, url(`/api/refusals?policy=${encodeURIComponent(policy)}`), GET_INIT),
+    orderBuild: (intent) => request(d, Schemas.ordersBuild, url("/api/orders/build"), post(intent)),
     orderSubmit: (input) => {
       if (submitInFlight) {
         return Promise.resolve({
@@ -278,21 +288,21 @@ export function createApi(deps: ApiDeps = {}): BelayApi {
           detail: "a submit is already in flight — double-submit blocked (§4 row 7)",
         } satisfies ApiFailure);
       }
-      submitInFlight = request(d, Schemas.ordersSubmit, "/api/orders/submit", post(input)).finally(() => {
+      submitInFlight = request(d, Schemas.ordersSubmit, url("/api/orders/submit"), post(input)).finally(() => {
         submitInFlight = null;
       });
       return submitInFlight;
     },
-    policy: (input) => request(d, Schemas.policy, "/api/policy", post(input)),
-    rescue: (input) => request(d, Schemas.rescue, "/api/rescue", post(input)),
-    kill: (input) => request(d, Schemas.kill, "/api/kill", post(input)),
+    policy: (input) => request(d, Schemas.policy, url("/api/policy"), post(input)),
+    rescue: (input) => request(d, Schemas.rescue, url("/api/rescue"), post(input)),
+    kill: (input) => request(d, Schemas.kill, url("/api/kill"), post(input)),
     // §4 row 12: health is "5xx ×2" — the only row off the ×3 default
-    health: () => request(d, Schemas.health, "/api/health", GET_INIT, 2),
-    venueFinding: () => request(d, Schemas.venueFinding, "/api/venue-finding", GET_INIT),
+    health: () => request(d, Schemas.health, url("/api/health"), GET_INIT, 2),
+    venueFinding: () => request(d, Schemas.venueFinding, url("/api/venue-finding"), GET_INIT),
     delegateBuild: (mode, rope, owner) =>
-      request(d, Schemas.delegateBuild, "/api/delegate/build", post(rope ? { mode, owner, rope } : { mode, owner })),
-    account: (authority) => request(d, Schemas.account, `/api/account?authority=${encodeURIComponent(authority)}`, GET_INIT),
-    accountBuild: (owner) => request(d, Schemas.accountBuild, "/api/account/build", post({ owner })),
+      request(d, Schemas.delegateBuild, url("/api/delegate/build"), post(rope ? { mode, owner, rope } : { mode, owner })),
+    account: (authority) => request(d, Schemas.account, url(`/api/account?authority=${encodeURIComponent(authority)}`), GET_INIT),
+    accountBuild: (owner) => request(d, Schemas.accountBuild, url("/api/account/build"), post({ owner })),
   };
 }
 

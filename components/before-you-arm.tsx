@@ -9,7 +9,7 @@ import type { Network } from "./fork-chip.tsx";
 import { KEEPS_LOSING } from "./rope-meter.tsx";
 import { refusalCopy } from "./refusal-row.tsx";
 import { WhatIfLadder } from "./what-if-ladder.tsx";
-import type { LadderLevel } from "./what-if-ladder.tsx";
+import { positionLadderLevels } from "./what-if-ladder.tsx";
 import { Button } from "./ui/button.tsx";
 import { Card, CardContent } from "./ui/card.tsx";
 
@@ -25,33 +25,11 @@ export type ArmingState =
   | { phase: "failed"; receipt: Receipt };
 
 // Binding copy — SPEC-UIUX §11, never re-worded.
-const AGENT_SCOPED =
+export const AGENT_SCOPED =
   "The rope binds whoever signs through the guardian. Your wallet keeps full control, and you can revoke in one transaction.";
-const ARMING_STATUS =
+export const ARMING_STATUS =
   "Arming — signature submitted. Waiting for the delegation to land on-chain…";
 const FORK_VERIFY = "fork transaction — verify via the replay manifest";
-
-// The what-if ladder's levels, from what a position can honestly derive:
-// entry and both liquidation reads (§4 row 2 — what-if source data is
-// server-side; mark/limit rows arrive with the journey task's what-if feed).
-function levelsOf(position: Position): LadderLevel[] {
-  return [
-    { label: "Entry", price: position.entry, source: "venue", asOf: position.asOf },
-    {
-      label: "Liquidation (venue)",
-      price: position.liqPriceVenue,
-      source: "venue",
-      asOf: position.asOf,
-    },
-    {
-      label: "Liquidation (modelled)",
-      price: position.liqPriceModelled,
-      source: "modelled",
-      asOf: position.asOf,
-      assumptions: position.ttl.assumptions,
-    },
-  ];
-}
 
 // §7 inline failure screen for the arming receipt: refused renders plain
 // words + the typed reason folded into Details + one safe next action;
@@ -203,7 +181,7 @@ export function BeforeYouArm({
         {first ? (
           <WhatIfLadder
             market={first.market}
-            levels={levelsOf(first)}
+            levels={positionLadderLevels(first)}
             network={network}
           />
         ) : (

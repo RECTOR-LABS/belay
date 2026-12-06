@@ -59,7 +59,9 @@ export function eventSummary(event: LedgerEvent): string {
   }
 }
 
-function OutcomeBadge({ outcome }: { outcome: OutcomeValue }) {
+// Exported: the §8 outcome word+icon badge is the single render home reused
+// by the live log rows (activity-log) — outcome never renders colour-alone.
+export function OutcomeBadge({ outcome }: { outcome: OutcomeValue }) {
   const Icon = OUTCOME_ICONS[outcome];
   return (
     <span className="inline-flex items-center gap-1 text-sm">

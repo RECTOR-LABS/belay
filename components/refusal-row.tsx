@@ -16,6 +16,7 @@ import type { LucideIcon } from "lucide-react";
 // ".js" is load-bearing: next ships no exports map, and bare `next/link`
 // fails Playwright's node loader in tests/fe/05 — T6: do not normalize back.
 import Link from "next/link.js";
+import type { ReactNode } from "react";
 import type { RefusalItem } from "../shared/schemas/api.ts";
 import { formatDetails } from "../lib/format.ts";
 import { AsOfChip } from "./as-of-chip.tsx";
@@ -134,6 +135,7 @@ export function RefusalRow({
   signature,
   href,
   network,
+  trailing,
 }: {
   refusal: RefusalItem;
   /** Refusals from the event stream carry the landing signature; the
@@ -142,6 +144,9 @@ export function RefusalRow({
   /** /activity/[id] link for event-sourced rows. */
   href?: string;
   network?: Network;
+  /** Row-trailing controls (the §5 anchored-evidence trigger lives here —
+   * the caller owns the trigger; the row stays the anchor). */
+  trailing?: ReactNode;
 }) {
   const { words } = refusalCopy(refusal.reason);
   const Icon = REASON_ICONS[refusal.reason];
@@ -179,6 +184,7 @@ export function RefusalRow({
           ) : null}
         </details>
       </div>
+      {trailing}
       {href ? (
         <Link
           href={href}

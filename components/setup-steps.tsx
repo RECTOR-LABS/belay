@@ -53,9 +53,12 @@ export const DEMO_POLICY = "demo-guardian-fork";
 const IT_CANNOT_WITHDRAW = "It cannot withdraw. You can revoke in one transaction.";
 export const AUTO_CLOSE_OFF_CAPTION =
   "Auto-close is off. Turn it on to allow a reduce-only market close at the limit — gaps and halts can land beyond the limit.";
-const AUTO_CLOSE_ON_CAPTION =
+export const AUTO_CLOSE_ON_CAPTION =
   "When ON, a reduce-only market close may fire at the limit on-chain — gaps and halts can land beyond the limit.";
-const NO_WALLET_MESSAGE =
+// Binding copy — SPEC-UIUX §4 #6 zone table and §11, never re-worded. The
+// no-wallet line is the wallet bridge's honest failure (lib/owner-actions
+// reuses it — one home for the message).
+export const NO_WALLET_MESSAGE =
   "No Solana wallet is connected — connect one on /connect to sign.";
 
 export interface NoticeAction {
@@ -155,6 +158,11 @@ function completeDelegateRope(rope: Partial<RopeResponse> | null): DelegateRope 
 interface WalletProvider {
   connect(): Promise<unknown>;
   signTransaction(tx: unknown): Promise<unknown>;
+  /** Owner actions sign canonical MESSAGES (the S-6 shadow of POST
+   * /api/{kill,policy,rescue} — services/txapi.ts verifies the ed25519
+   * signature over the canonical bytes). Optional: transaction-signing-only
+   * providers simply cannot drive the owner controls. */
+  signMessage?(message: Uint8Array): Promise<Uint8Array>;
 }
 
 function walletProvider(): WalletProvider | null {

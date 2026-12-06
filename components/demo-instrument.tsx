@@ -8,12 +8,12 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api.ts";
 import type { Fetched } from "../lib/api.ts";
-import type { PositionItem, PositionsResponse, RopeResponse } from "../shared/schemas/api.ts";
+import type { PositionsResponse, RopeResponse } from "../shared/schemas/api.ts";
 import { AsOfChip } from "./as-of-chip.tsx";
 import { ForkChip } from "./fork-chip.tsx";
 import type { Network } from "./fork-chip.tsx";
 import { WhatIfLadder } from "./what-if-ladder.tsx";
-import type { LadderLevel } from "./what-if-ladder.tsx";
+import { positionLadderLevels } from "./what-if-ladder.tsx";
 import { RopeMeter } from "./rope-meter.tsx";
 import { LeverageMeter } from "./leverage-meter.tsx";
 import { DEMO_POLICY, RopeSentence, TransportNotice } from "./setup-steps.tsx";
@@ -21,23 +21,6 @@ import { Skeleton } from "./ui/skeleton.tsx";
 
 // G-7: the whole plane targets the labelled mainnet fork.
 const NETWORK: Network = "mainnet-fork";
-
-/** What the position can honestly derive: entry and both liquidation reads
- * (§4 row 2). The mark and the limit's price level arrive with the server-
- * side what-if feed (T7's dependency) and drop into the same ladder. */
-function demoLadderLevels(position: PositionItem): LadderLevel[] {
-  return [
-    { label: "Entry", price: position.entry, source: "venue", asOf: position.asOf },
-    { label: "Liquidation (venue)", price: position.liqPriceVenue, source: "venue", asOf: position.asOf },
-    {
-      label: "Liquidation (belay)",
-      price: position.liqPriceModelled,
-      source: "modelled",
-      asOf: position.asOf,
-      assumptions: position.ttl.assumptions,
-    },
-  ];
-}
 
 export function DemoInstrument() {
   // §2 row 1's ?demo=1 URL state: the landing is the public pre-wallet
@@ -123,7 +106,7 @@ export function DemoInstrument() {
             <span className="text-text-secondary">Position</span> {position.market} ·{" "}
             {position.side}
           </p>
-          <WhatIfLadder market={position.market} levels={demoLadderLevels(position)} network={NETWORK} />
+          <WhatIfLadder market={position.market} levels={positionLadderLevels(position)} network={NETWORK} />
         </div>
       ) : (
         <p className="text-sm text-text-secondary">No open positions</p>
