@@ -291,7 +291,7 @@ async function sendRaw(signers, tx, label) {
 // Sends and confirms one transaction; returns {sig, slot, logs} or throws
 // with the program logs attached (fail-closed — no silent half-state).
 export async function sendAndConfirm(instructions, signers, label) {
-  const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ...instructions);
+  const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_200_000 }), ...instructions);
   const { sig, logs, failed } = await sendRaw(signers, tx, label);
   if (failed) throw new Error(`${label} failed on-chain:\n${logs.join("\n")}`);
   const slot = (await conn.getTransaction(sig, { commitment: "confirmed" }))?.slot ?? null;
@@ -307,7 +307,7 @@ async function txLogs(sig) {
 // {sig, slot, logs, failed} — the §7 refusal-landing shape (a refusal is a
 // SUCCESSFUL tx; this helper is for the misuse-abort arms, which must fail).
 export async function sendExpectingOutcome(instructions, signers, label) {
-  const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ...instructions);
+  const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_200_000 }), ...instructions);
   const { sig, logs, failed } = await sendRaw(signers, tx, label);
   return { sig, slot: sig ? ((await conn.getTransaction(sig, { commitment: "confirmed" }))?.slot ?? null) : null, logs, failed };
 }
