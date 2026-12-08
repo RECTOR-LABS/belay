@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import { GUARDIAN_PROGRAM_STATUS, StatusLine, TopBar } from "@/components/fe/status-line";
+import { SiteNav } from "@/components/fe/site-nav";
 import "@/app/globals.css";
 
 const jetbrainsMono = JetBrains_Mono({
@@ -48,6 +49,7 @@ export default async function RootLayout({
         <TopBar>
           <StatusLine network={network} programStatus={GUARDIAN_PROGRAM_STATUS} />
         </TopBar>
+        <SiteNav />
         <main id="main" tabIndex={-1}>{children}</main>
       </body>
     </html>

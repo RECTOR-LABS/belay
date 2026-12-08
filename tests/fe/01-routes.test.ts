@@ -45,6 +45,14 @@ test("status line is present with fork and beta chips", async ({ page }) => {
   await expect(status).toContainText("Fork · mainnet-fork data");
   await expect(status).toContainText("Beta · unaudited");
   await expect(status).toContainText("Stream");
+  const nav = page.getByRole("navigation", { name: "Primary" });
+  await expect(nav).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Replay" })).toHaveAttribute("href", "/replay");
+  const gh = page.getByRole("link", { name: "belay on GitHub" }).first();
+  await expect(gh).toHaveAttribute("href", "https://github.com/RECTOR-LABS/belay");
+  await expect(gh).toHaveAttribute("rel", /noopener/);
+  await page.goto("/replay");
+  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
 });
 
 test("unknown route renders the 404 screen", async ({ page }) => {
