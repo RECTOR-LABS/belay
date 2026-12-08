@@ -8,7 +8,7 @@
         {
           "n": 1,
           "title": "Rope refuses a risk-increasing order",
-          "summary": "Rope armed, baseline not yet promoted (same-day arm). The agent (7iCbUpBAZHVWt868QzmDFfmeKocxRDiQFCmrmsRYxgLc, allowlisted) signs a risk-increasing order through the guardian — REFUSED on-chain at slot 2732: StaleBaseline (check_index 4). Tx 2PmqicLbyLkR346D5aWjURrCCh5GiwrUnrVzQYZMnWzkNh84aLKC2ZdWwaoYadkfWDLuvHtz5LcwgJzz79kNBJuQ. The rope refused before the venue ever saw the order; refused orders write nothing."
+          "summary": "Recorded live on the fork, 2026-12-08T15:37:49Z. Rope armed, baseline not yet promoted (same-day arm). The agent (7iCbUpBAZHVWt868QzmDFfmeKocxRDiQFCmrmsRYxgLc, allowlisted) signs a risk-increasing order through the guardian — REFUSED on-chain at slot 2732: StaleBaseline (check_index 4). Tx 2PmqicLbyLkR346D5aWjURrCCh5GiwrUnrVzQYZMnWzkNh84aLKC2ZdWwaoYadkfWDLuvHtz5LcwgJzz79kNBJuQ. The rope refused before the venue ever saw the order; refused orders write nothing."
         },
         {
           "n": 2,
