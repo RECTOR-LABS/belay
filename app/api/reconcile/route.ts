@@ -10,6 +10,14 @@ import { lazy } from "../../../shared/env.ts";
 
 const getApi = lazy(() => createReconcileApi(prodReconcileDeps()));
 
-export async function GET(): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
+  // Vercel cron auth (§13 posture): when CRON_SECRET is configured, a hit
+  // without the matching Bearer token is rejected — the cron triggers an RPC
+  // + Neon read per call. Unset secret = local dev, fail-open (the route is
+  // read-only).
+  const secret = process.env.CRON_SECRET;
+  if (secret !== undefined && request.headers.get("authorization") !== `Bearer ${secret}`) {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
+  }
   return getApi().run();
 }

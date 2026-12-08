@@ -19,17 +19,19 @@ import { venueFindings } from "../db/schema.ts";
 import { Schemas, VenueFinding } from "../shared/schemas/api.ts";
 
 const DEFAULT_NETWORK = "mainnet-fork";
-// The timed gate session's recorded evidence (§13 G-7): read AT REQUEST
-// TIME, never a hand-copied summary — the file is the truth, pass:false and
-// the measured failure served verbatim (honesty family).
-const G7_EVIDENCE_URL = new URL("../infra/fork/gates/evidence/g7.json", import.meta.url);
+// The timed gate session's recorded evidence (§13 G-7), under
+// infra/fork/gates/evidence/: read AT REQUEST TIME, never a hand-copied
+// summary — the file is the truth, pass:false and the measured failure
+// served verbatim (honesty family).
+const EVIDENCE_DIR = "../infra/fork/gates/evidence/";
 
-/** The recorded gate evidence for `network`, or null when unreadable (logged). */
-async function recordedGateFinding(): Promise<unknown | null> {
+/** The recorded gate evidence file `stem`, or null when unreadable (logged). */
+async function recordedGateFinding(stem: string): Promise<unknown | null> {
   try {
-    return JSON.parse(await readFile(G7_EVIDENCE_URL, "utf8")) as unknown;
+    const url = new URL(`${EVIDENCE_DIR}${stem}.json`, import.meta.url);
+    return JSON.parse(await readFile(url, "utf8")) as unknown;
   } catch (err) {
-    console.error("venue-finding: gate evidence g7.json unreadable", err);
+    console.error(`venue-finding: gate evidence ${stem}.json unreadable`, err);
     return null;
   }
 }
@@ -39,8 +41,16 @@ export interface VenueFindingDeps {
   now(): Date;
   /** Shared secret for the server-only POST; undefined = unconfigured (fail closed). */
   ingestToken?: string;
-  /** Row network; fork-day1 serves the recorded gate evidence instead of Neon. */
+  /** Row namespace (BELAY_NETWORK); always a §4 network value — never a gate name. */
   network?: string;
+  /**
+   * Gate-evidence stem (e.g. "g7"): when set, GET serves the recorded
+   * evidence file verbatim INSTEAD of the Neon row. Decoupled from the row
+   * namespace on purpose: ForkNetwork is a §4 network literal, so a
+   * network="fork-day1" row namespace would corrupt every network-scoped
+   * query and the ingest ack — the gate arm gets its own knob.
+   */
+  gateEvidence?: string;
 }
 
 export function createVenueFindingApi(deps: VenueFindingDeps) {
@@ -48,10 +58,10 @@ export function createVenueFindingApi(deps: VenueFindingDeps) {
   return {
     /** GET → 200 the recorded finding | null (§8 row 13). */
     async get(): Promise<Response> {
-      // fork-day1 (labelled fork demo): the §13 G-7 record IS the gate
-      // evidence file — served verbatim, never mapped into a prettier shape.
-      if (network === "fork-day1") {
-        const finding = await recordedGateFinding();
+      // Gate-evidence mode: the §13 record IS the recorded gate file —
+      // served verbatim, never mapped into a prettier shape.
+      if (deps.gateEvidence !== undefined) {
+        const finding = await recordedGateFinding(deps.gateEvidence);
         return Response.json(finding, {
           headers: {
             "x-as-of": JSON.stringify({ at: deps.now().toISOString(), network }),
@@ -141,12 +151,13 @@ export function createVenueFindingApi(deps: VenueFindingDeps) {
   };
 }
 
-/** Production binding: Neon via getDb(); token + network from the environment (names only). */
+/** Production binding: Neon via getDb(); token/network/evidence from the environment (names only). */
 export function prodDeps(source: Record<string, string | undefined> = process.env): VenueFindingDeps {
   return {
     db: getDb(),
     now: () => new Date(),
     ingestToken: source.VENUE_FINDING_INGEST_TOKEN,
     network: source.BELAY_NETWORK ?? DEFAULT_NETWORK,
+    gateEvidence: source.VENUE_FINDING_EVIDENCE,
   };
 }

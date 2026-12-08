@@ -238,7 +238,15 @@ test("health_reports_real_lag_after_ingest", async () => {
 test("venue_finding_serves_recorded_finding", async () => {
   const db = await freshDb();
   const clock = simClock(NOW);
-  const api = createVenueFindingApi({ db, now: () => new Date(clock.now()), network: "fork-day1" });
+  // The gate arm rides its OWN knob (gateEvidence), never the network
+  // namespace: ForkNetwork is a §4 literal, so the row namespace stays
+  // "mainnet-fork" while the GET serves the recorded evidence verbatim.
+  const api = createVenueFindingApi({
+    db,
+    now: () => new Date(clock.now()),
+    network: NETWORK,
+    gateEvidence: "g7",
+  });
   const res = await api.get();
   assert.equal(res.status, 200);
   const body = (await res.json()) as Record<string, unknown>;
@@ -249,7 +257,7 @@ test("venue_finding_serves_recorded_finding", async () => {
   ) as Record<string, unknown>;
   assert.deepEqual(body, file);
   const asOf = JSON.parse(res.headers.get("x-as-of") ?? "{}") as { network?: string };
-  assert.equal(asOf.network, "fork-day1");
+  assert.equal(asOf.network, NETWORK);
 
   // The §13 finding fields are NOT fabricated from the evidence file: off
   // fork-day1 the GET stays pinned to the Neon record — null until measured.
