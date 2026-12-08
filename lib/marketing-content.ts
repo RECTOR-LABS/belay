@@ -15,7 +15,7 @@ export const HERO: { headline: string; quote: string; quoteSource: string } = {
 export const THIRTY_SECOND: ReadonlyArray<{ label: string; text: string }> = [
   {
     label: "The problem",
-    text: "delegated trading on Phoenix is all-or-nothing. Hand an agent `position_authority` and nothing on-chain stops a bad config from sizing 20×, trading unapproved markets, or bleeding the account one bad loop at a time.",
+    text: "delegated trading on Phoenix is all-or-nothing. Hand a trading bot, a script, or an AI agent `position_authority` and nothing on-chain stops a bad config from sizing 20×, trading unapproved markets, or bleeding the account one bad loop at a time.",
   },
   {
     label: "The belay answer",
