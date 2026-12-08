@@ -1,0 +1,31 @@
+{
+  "runs": [
+    {
+      "id": "fork-demo-2026-12-08",
+      "network": "mainnet-fork",
+      "label": "Fork demo — rope enforcement, beat by beat",
+      "beats": [
+        {
+          "n": 1,
+          "title": "Rope refuses a risk-increasing order",
+          "summary": "Rope armed, baseline not yet promoted (same-day arm). The agent (7iCbUpBAZHVWt868QzmDFfmeKocxRDiQFCmrmsRYxgLc, allowlisted) signs a risk-increasing order through the guardian — REFUSED on-chain at slot 2732: StaleBaseline (check_index 4). Tx 2PmqicLbyLkR346D5aWjURrCCh5GiwrUnrVzQYZMnWzkNh84aLKC2ZdWwaoYadkfWDLuvHtz5LcwgJzz79kNBJuQ. The rope refused before the venue ever saw the order; refused orders write nothing."
+        },
+        {
+          "n": 2,
+          "title": "Owner flips the kill switch",
+          "summary": "Owner HL4sFYeyEha9N7iRbTbKjwWJsAyHboPVZAfH9nhTsgGz kills the policy: trip_state Armed → Killed. KILL OK at slot 2735, tx 3ETJ7b8EgKPChmgD5X2TaG6o7kNhyg8M42d9EdkbLqLkpfGMthfQu9mpXNtiqF9YGRXrQf98X6cGxw9Qave1chvA. From here, risk-increasing orders refuse at the allowlist."
+        },
+        {
+          "n": 3,
+          "title": "Agent asks again after the kill — refused at the allowlist",
+          "summary": "Trip state now Killed. The same agent signs another risk-increasing order through the guardian — REFUSED on-chain at slot 2738: UnauthorizedAgent (check_index 2). Tx 4Rq9emyWDg45REtjAdEgMoB7G4x4SLP8NRdsxXhSzeie2wXzYKFVMiYRUCH2ZumCepjsdCdHT811REeXxc9ZKHfa. The rope refused before the venue ever saw the order; refused orders write nothing."
+        },
+        {
+          "n": 4,
+          "title": "Owner re-arms the policy (reset)",
+          "summary": "Owner HL4sFYeyEha9N7iRbTbKjwWJsAyHboPVZAfH9nhTsgGz re-arms the policy: trip_state Killed → Armed. REARM OK at slot 2742, tx 5nRTAmQPmi4HMV4T4JGMGTX46BHPctjcf6AxZYtvmq9UEXbFFnHRNYxfhKMLZfDaSebWanfPBxkGkuksSFN7LzxP. The rope is back on duty."
+        }
+      ]
+    }
+  ]
+}
