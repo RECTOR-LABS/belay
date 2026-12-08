@@ -13,7 +13,7 @@
 
 </div>
 
-> **Canonical demo:** <https://belay.rectorspace.com> · **Pitch video:** [`docs/media/pitch.mp4`](docs/media/pitch.mp4) ([stream](https://zw0myaqsu5aauaez.public.blob.vercel-storage.com/pitch-final.mp4)) · **Technical video:** ([stream](https://zw0myaqsu5aauaez.public.blob.vercel-storage.com/tech-final.mp4))
+> **Canonical demo:** <https://belay.rectorspace.com> · **Pitch video:** [`docs/media/pitch.mp4`](docs/media/pitch.mp4) ([stream](https://zw0myaqsu5aauaez.public.blob.vercel-storage.com/pitch-final.mp4)) · **Technical video:** [stream](https://zw0myaqsu5aauaez.public.blob.vercel-storage.com/tech-final.mp4)
 
 belay is an **on-chain guardian, not a dashboard**. The owner signs one `DelegateTrader` transaction making belay's policy PDA the `position_authority` on their own Phoenix trader account — custody never moves. From then on, every risk-increasing order an agent signs CPIs through the guardian, which enforces the rope **before the venue ever sees the order**: leverage cap, market allowlist, daily-loss limit, oracle tripwire. Refusals are typed, on-chain, first-class events. Risk-reducing actions are never blocked. The owner keeps full control the entire time.
 
