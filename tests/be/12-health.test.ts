@@ -209,6 +209,9 @@ test("health_reports_real_lag_after_ingest", async () => {
   const cursors = createCursors(db);
   await cursors.set(`ingest:${POLICY}`, "events", 400, 0, NETWORK);
   await cursors.set(`ingest:${POLICY_B}`, "events", 100, 0, NETWORK);
+  // The WS subscriber's resume row (same table, different population) must
+  // be excluded: a frozen venue resume cursor must not read falsely delayed.
+  await cursors.set(`belay:${NETWORK}:subscribe:${POLICY}`, "venue", 0, 0, NETWORK);
   const apiTwoPolicies = createHealthApi({
     db: () => db,
     pulse: control,

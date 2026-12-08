@@ -17,7 +17,7 @@
 //     and is never emitted by this probe (no divergence source here).
 // Plain Response (not NextResponse): the route stays runnable under
 // node --test, where bare "next/server" does not resolve.
-import { eq, sql } from "drizzle-orm";
+import { and, eq, like, sql } from "drizzle-orm";
 
 import { cursors as cursorsTable, events as eventsTable } from "../db/schema.ts";
 import { getDb, type Db } from "../db/repos/ledger.ts";
@@ -99,15 +99,19 @@ export function createHealthApi(deps: HealthDeps) {
     const height = deps.chainSlot ? await deps.chainSlot() : null;
     if (height === null) return { value: "unknown:no-chain", lagSlots: null };
     try {
-      // min over the policies that HAVE a cursor: the STUCK policy is the
-      // truth — max would mask one frozen cursor behind fresh ones (honesty
-      // family: cursorLag must never read greener than reality). Policies
-      // without a cursor row are live-from-now and deliberately excluded.
+      // min over the INGEST cursors that exist (stream "ingest:<pda>"): the
+      // STUCK policy is the truth — max would mask one frozen cursor behind
+      // fresh ones (honesty family: never greener than reality). The
+      // subscriber's resume rows (stream "belay:<network>:subscribe:<pda>",
+      // entity "venue") live in the same table but are a different
+      // population — excluded so this stays the §9-row-4 ingest diff
+      // services/reconcile.ts measures; a subscribed-but-quiet policy's
+      // frozen resume row must not read falsely "delayed".
       const rows = await deps
         .db()
         .select({ earliest: sql<number | null>`min(${cursorsTable.lastSlot})` })
         .from(cursorsTable)
-        .where(eq(cursorsTable.network, deps.network));
+        .where(and(eq(cursorsTable.network, deps.network), like(cursorsTable.stream, "ingest:%")));
       const latest = rows[0]?.earliest ?? null;
       if (latest === null) return { value: "unknown:no-cursor", lagSlots: null };
       const lagSlots = Math.max(0, height - latest);
