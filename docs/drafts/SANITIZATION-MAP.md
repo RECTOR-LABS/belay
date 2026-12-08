@@ -1,6 +1,6 @@
 # belay — Public/private sanitization map (DRAFT)
 
-> **Draft for RECTOR plan-end approval — uncommitted.** This is the boundary map for the public submission, not the appendix itself. Sources of record: `session-handoff-2026-12-06-b.md` (Pending §R list), the execution rulings file `docs/superpowers/plans/2026-12-05-belay-build-rulings.md` §R/§B/§C, both SDD ledgers, `12-judge-sim.md`, `08-house-docs-convention.md`. Read with README-DRAFT.md and ABOUT-DRAFT.md.
+> **Draft for RECTOR plan-end approval — uncommitted.** This is the boundary map for the public submission; §(e) now also carries the docs-of-record appendix skeleton (verdict columns deliberately left to fill post-gates). Sources of record: `session-handoff-2026-12-06-b.md` + `session-handoff-2026-12-07-b.md` (Pending §R list; leg-4/leg-5 trail), the execution rulings file `docs/superpowers/plans/2026-12-05-belay-build-rulings.md` §R/§B/§C, both SDD ledgers, `12-judge-sim.md`, `08-house-docs-convention.md`. Read with README-DRAFT.md and ABOUT-DRAFT.md.
 
 ## (a) §R items — public wording vs private wording
 
@@ -47,7 +47,7 @@
 
 | Class | Paths / items |
 |---|---|
-| These drafts themselves | `docs/drafts/` never ships: this map never (it names keypair directories, handoff paths and judge-sim totals); ABOUT-DRAFT only after RECTOR strips the draft note + `[RECTORY]` block; README-DRAFT only after approval, renamed to `README.md`. A commit sweep that catches `docs/drafts/` ships the boundary map itself — exclude the directory from any public-tree staging. |
+| These drafts themselves | `docs/drafts/` never ships: this map never (it names keypair directories, handoff paths and judge-sim totals); ABOUT-DRAFT's public copy is `ABOUT-PASTE.md` (draft note + `[RECTORY]` block already stripped per the "About paste strip [RECTORY]" directive — paste from it, never from the draft; regenerate at approval); README-DRAFT only after approval, renamed to `README.md`. A commit sweep that catches `docs/drafts/` ships the boundary map itself — exclude the directory from any public-tree staging. |
 | Handoff vault | `~/.local/handoffs/solana-hackathon-dec-2026/` — every handoff, MEMORY.md, `artifacts/recon/*`, `docs-contract.md`, builder-check, fan-out briefs |
 | SDD execution record | `.worktrees/belay-build/.superpowers/`, `.worktrees/belay-fe/.superpowers/` (ledgers, briefs, reports, review records, evidence dirs) |
 | Rulings + plans (RECTOR decision; recommendation: strip) | `docs/superpowers/plans/2026-12-05-belay-build-rulings.md` — carries §A execution rulings, §B ops mitigation internals, §R RECTOR items, §D deferred-minors index. The three implementation plans carry dispatch mechanics and review-seat bookkeeping. Public repo ships `docs/` of record only, or moves both under a private dir. |
@@ -59,10 +59,32 @@
 
 1. **DESIGN §5 alternatives table** — ship scores as-is (reworded citation), keep verdicts only (recommended), or move to the appendix?
 2. **Plans + rulings file on the public repo** — strip from the public branch (recommended: docs of record only) or ship as method evidence?
-3. **§4 id-format** — amend SPEC-BE §4 to the shipped identity (recommended) or keep spec-as-written and carry the deviation in README Limitations?
+3. **§4 id-format** — the Plan-2 final review ACCEPTED the shipped identity + register (2026-12-07); remains open for you: ratify the acceptance as-is, or reopen spec-as-written with the deviation carried in README Limitations?
 4. **`?highlight=1` vs `?event=<id>`** — which scheme becomes canon in SPEC-UIUX §11? (Recommended: the shipped `?event=<id>`.)
 5. **Killed-body alert copy** — ratify the S-10 agent-scoped line (recommended) or amend §11 + test before recording?
 6. **"Open source" claim** — ABOUT-DRAFT says the program is open source; the gate resolution set license none (all rights reserved). Drop the word from the About, or reopen the license ruling before submission? (Also check DESIGN/PRD for the same claim before deciding.)
 7. **Public repo identity** — `github.com/RECTOR-LABS/belay` is the private remote today; is that org/name what ships?
 8. **Fork infra depth** — does `infra/fork/` ship in full (gate reproducibility argument) or summarized (README + evidence JSON only), keeping the genesis-patch mechanics private?
-9. **x-as-of** — after the Plan 2 final-review ruling, wrap POST envelopes with top-level `asOf/network` or amend SPEC-BE §1 wording? (Triage with item 3 of §R table.)
+9. **x-as-of** — RULED at the Plan-2 final review (2026-12-07): asOf-on-POST is NOT a gap (in-band per §8.2 stands); no POST-envelope wrap. Remains open for you: ratify the ruling, or reopen as a SPEC-BE §1 wording amendment (triage with item 3 of §R table if reopened).
+
+## (e) Appendix skeleton — docs-of-record walk (verdicts TO FILL POST-GATES)
+
+The submission appendix is rebuilt from the docs-of-record list, one row per document, after the timed-window gates land (evidence ×7 pass:true, 01:00Z Dec-8). The verdict column is **deliberately empty** — no sanitize/keep verdict is pre-invented here. §(a)–(d) above fix the private-vs-public-safe PRINCIPLES; the per-document verdict, edit scope and pass owner are decided at the finalize pass with the final text in front of the reader. "Known edit candidates" are carried forward from §(a)/(b) and the final-review record as INPUTS only — each still needs its verdict confirmed against the shipped text.
+
+| # | Document (path) | What it is | Verdict: sanitize / keep / private-appendix — TO FILL POST-GATES | Known edit candidates (inputs only, from §(a)/(b) + final review) | Status |
+|---|---|---|---|---|---|
+| 1 | `docs/DESIGN.md` | Design SPEC (title line still reads "unapproved for implementation") | — | §2 moat-score citation reword (dead vault path + internal score language); §5 alternatives table = RECTOR decision (§(b), open question 1); §3 anti-goal citation reword; global `artifacts/recon/` citation sweep (§18) | PENDING-GATES — fill at finalize |
+| 2 | `docs/PRD.md` | Product Requirements Document | — | Global `artifacts/recon/` citation sweep (§3); "open source" claim check (open question 6) | PENDING-GATES — fill at finalize |
+| 3 | `docs/SPEC-BE.md` | Backend Specification | — | D-2 write-timing normative line (§6 S-11 row, §(a) item 2); §4 id-format wording now that the final review accepted the shipped scheme (§(a) item 8, open question 3); §1 asOf wording now that asOf-on-POST is ruled NOT a gap (§(a) item 7); preamble citation sweep | PENDING-GATES — fill at finalize |
+| 4 | `docs/SPEC-FE.md` | Frontend Specification | — | §7 `SlippageBandExceeded` remedy supersession line (§(a) item 3) | PENDING-GATES — fill at finalize |
+| 5 | `docs/SPEC-UIUX.md` | UI/UX Specification | — | §11 `?highlight=1` vs `?event=<id>` reconciliation (open question 4); §11 alert-copy row if killed-body ratification amends (§(a) item 10, open question 5) | PENDING-GATES — fill at finalize |
+| 6 | `docs/DESIGN-ADR.md` | Architecture Decision Records | — | D-1 self-heal wording at :198 (§(a) item 1 — RECTOR rules (a) vs (b)); D-1 pointer context; citation sweep | PENDING-GATES — fill at finalize |
+| 7 | `docs/PROGRAM-SPEC.md` | Guardian Program Specification | — | D-2 write-timing normative line §3.9 row 4 (§(a) item 2); D-1 pointer :233 (§(a) item 1); §3.6 snapshot-direction line only if RECTOR amends the wire event (§(a) item 4) | PENDING-GATES — fill at finalize |
+| 8 | `docs/superpowers/plans/2026-12-05-belay-build-rulings.md` | Execution rulings register (§A A1–A13, §B A14, §R, §C, §D) | — | Ship vs strip = RECTOR decision (§(c) recommends strip; open question 2); §R rows update ride the plan-end §R sign-offs | PENDING-GATES — fill at finalize |
+| 9 | `.superpowers/sdd/2026-12-05-belay-2-backend-plane-plans/final-review-report.md` | Plan-2 final whole-branch review report (C 0 / I 4 verdict; fix-wave input) | — | §(c) class: SDD execution record — private by the existing map; verdict still filled at finalize, not pre-assumed | PENDING-GATES — fill at finalize |
+| 10 | `.superpowers/sdd/2026-12-05-belay-2-backend-plane-plans/fix-wave-report.md` | Plan-2 final-review fix-wave report (6 commits 3ebd0f0→22c1111) | — | Same §(c) class as row 9 | PENDING-GATES — fill at finalize |
+
+Notes for the finalize pass:
+- `docs/drafts/` and the three implementation plans under `docs/superpowers/plans/` need no new rows — §(c) already governs them (drafts never ship; plans = RECTOR strip/ship decision).
+- Rows 9–10 cite the main-repo paths where the reports were found; the worktree keeps the review diffs alongside its own SDD dir — confirm which copy is of record when filling.
+- Leg-4/leg-5 trail artifacts (timed/ scripts, fork evidence, runbook) are runtime/fork state, not docs of record — they enter the appendix only through the evidence-JSON story (README gate rows), not through this table.
