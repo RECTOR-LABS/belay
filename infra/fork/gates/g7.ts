@@ -53,8 +53,13 @@ function assertVenueTripwire(rec) {
     enumVariantName(refusal.data.reason) === "VenueTripwire",
     `wrong refusal variant ${JSON.stringify(refusal.data.reason)}, expected VenueTripwire`,
   );
-  const tripped = guardianEvents(rec.logs).find((e) => e.name === "Tripped");
-  assert(tripped, "Tripped event missing from the tripwire leg");
+  // SPEC-BE §13/§7 (and §211): the ORDER-path tripwire's contract is the typed
+  // VenueTripwire refusal + the policy flip to reduce_only — the trip context
+  // rides IN the refusal (checks.rs "honest Refusal/Tripped context"); a
+  // separate `Tripped` event belongs only to the explicit §3.12/§3.7
+  // trip/kill instructions. The former Tripped assert here over-asserted
+  // beyond that contract (WALL-6 ruling, 2026-12-08, spec-cited) — the
+  // program never emits it on this path, by design.
 }
 
 await runGate("G-7", async () => {
@@ -85,7 +90,11 @@ await runGate("G-7", async () => {
   let trippedRec;
   try {
     // Give the frozen slot time to go stale against the advancing Clock slot.
-    await sleep(5000);
+    // Harness-timing repair (WALL-6, 2026-12-08, RECTOR-approved): the tripwire
+    // needs tripwire_stale_slots=30 ≈ 11.6s at the fork's measured 2.58 slots/s
+    // (889 slots / 344s) — the original 5s sleep could never reach it. Timing
+    // estimate only; every assertion below is unchanged.
+    await sleep(14000);
     trippedRec = await sendExpectingOutcome([orderIx(agent.publicKey, owner)], [agent], "order (stopped leg)");
     assertVenueTripwire(trippedRec);
     const policy = await loadPolicy(owner);
