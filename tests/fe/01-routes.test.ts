@@ -4,7 +4,7 @@ import { test, expect } from "@playwright/test";
 import { globSync } from "node:fs";
 
 const routes: Array<[string, string]> = [
-  ["/", "The live instrument"],
+  ["/", "One transaction delegates. Every order after that walks the rope."],
   ["/connect", "Connect or paste"],
   ["/account/new", "Create trader account"],
   ["/setup/rope", "Setup — rope"],
@@ -45,6 +45,19 @@ test("status line is present with fork and beta chips", async ({ page }) => {
   await expect(status).toContainText("Fork · mainnet-fork data");
   await expect(status).toContainText("Beta · unaudited");
   await expect(status).toContainText("Stream");
+  const nav = page.getByRole("navigation", { name: "Primary" });
+  await expect(nav).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Replay" })).toHaveAttribute("href", "/replay");
+  const gh = page.getByRole("link", { name: "belay on GitHub" }).first();
+  await expect(gh).toHaveAttribute("href", "https://github.com/RECTOR-LABS/belay");
+  await expect(gh).toHaveAttribute("rel", /noopener/);
+  await page.goto("/replay");
+  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+  const footer = page.getByRole("contentinfo");
+  await expect(footer).toContainText("Built on Phoenix by Ellipsis Labs. Rise SDK (MIT). Market data: Phoenix public API.");
+  await expect(footer).toContainText("UI: shadcn/ui · Radix · Tailwind CSS. Charts: lightweight-charts.");
+  await expect(footer).toContainText("License: none — all rights reserved.");
+  await expect(footer).toContainText("4 of 7 gate artifacts green");
 });
 
 test("unknown route renders the 404 screen", async ({ page }) => {

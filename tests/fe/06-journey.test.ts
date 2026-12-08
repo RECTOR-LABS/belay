@@ -195,7 +195,9 @@ test("no_wallet_landing_renders_demo_instrument", async ({ page }) => {
   );
   expect(hasProvider).toBe(false);
 
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("The live instrument");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "One transaction delegates. Every order after that walks the rope.",
+  );
 
   // The Phoenix rule, on screen and sourced (frozen judge-path beat 0:00).
   const rule = page.getByText("cannot withdraw collateral from Phoenix");
