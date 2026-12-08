@@ -22,6 +22,10 @@ export const THIRTY_SECOND: ReadonlyArray<{ label: string; text: string }> = [
     text: "a policy program takes the delegation seat. The owner's rope — leverage cap, allowlist, daily loss, slippage — is enforced by CPI, pre-sign, with typed on-chain refusals.",
   },
   {
+    label: "The guarantee",
+    text: "with the rope armed, a delegated agent cannot add risk past the leverage cap, outside the market allowlist, once the daily-loss limit is hit, or on a stale oracle — and the owner can end all new risk with one signature.",
+  },
+  {
     label: "The proof",
     text: "66 program tests against real Phoenix binaries, 177 backend, 146 frontend; 4 of 7 gate artifacts green with machine-written evidence in this tree; the demo runs on a labelled mainnet fork of Phoenix's production programs.",
   },
