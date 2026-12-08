@@ -50,7 +50,7 @@ Delegated trading today is all-or-nothing:
 
 | Today | What it means |
 |---|---|
-| Agent holds `position_authority` | It can size 20×, trade any market, withdraw — the venue enforces its own solvency, not your intent |
+| Agent holds `position_authority` | It can size 20×, trade any market, and walk the account off a cliff through bad trades — the venue enforces its own solvency, not your intent |
 | Dashboard "limits" | Client-side, unenforced, decorative |
 | Custodial vaults | The program takes the account — trust the operator, hope the smart contracts hold |
 | Nothing at all | One bad loop bleeds the account; manual traders already bear most liquidations, unattended agents multiply it |
@@ -156,7 +156,7 @@ npm run test:be       # backend suite (177)
 npm run test:fe       # frontend suite (Playwright, 146)
 ```
 
-The fork lab (validator boot, oracle pusher, gate runner) is documented in [`infra/fork/README.md`](infra/fork/README.md) — it clones production Phoenix state into a local agave 4.4.2 validator and needs a mainnet RPC URL in `FORK_MAINNET_RPC_URL`. Runtime configuration is environment-only; [` .env.example`](.env.example) lists the names, no secret material is in-repo.
+The fork lab (validator boot, oracle pusher, gate runner) is documented in [`infra/fork/README.md`](infra/fork/README.md) — it clones production Phoenix state into a local agave 4.4.2 validator and needs a mainnet RPC URL in `FORK_MAINNET_RPC_URL`. Runtime configuration is environment-only; [`.env.example`](.env.example) lists the names, no secret material is in-repo.
 
 ## Repository layout
 
@@ -183,7 +183,7 @@ The fork lab (validator boot, oracle pusher, gate runner) is documented in [`inf
 |---|---|---|
 | Stretch | Mainnet deploy of the guardian program (G-2) | stated, not taken |
 | Roadmap | Jupiter perps delegation binding | awareness, no delegation surface yet |
-| Roadmap | Pacifica / GM Trade venue grades | roadmap only — never listed as live |
+| Roadmap | Pacifica / GM Trade — multi-venue enforcement | roadmap only — never listed as live |
 | Recorded | Second RPC provider behind retry/failover; webhook gap reconciliation | expansion, recorded in [DESIGN-ADR](docs/DESIGN-ADR.md) |
 
 ## FAQ
