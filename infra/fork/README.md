@@ -1,5 +1,9 @@
 # Belay Lab Fork — cloned production Phoenix state behind a tunnel
 
+> **The demo environment.** This lab clones production Phoenix/Hawkeye/Flight state into a native agave 4.4.2 `solana-test-validator`, injects the guardian at genesis from its SBPFv3 build, and exposes a controllable oracle pusher so the venue tripwire can be exercised both ways. It is the environment every gate artifact in [`gates/evidence/`](gates/evidence/) was measured in. The parent [README](../../README.md) carries the product story; this file is the runbook.
+
+**Contents:** [Validator version](#validator-version-supersession-measured-2026-12-0506) · [What runs where](#contents) · [Prerequisites](#prerequisites) · [Start (native)](#start--native-apple-silicon-lab-host-current-runbook) · [What is cloned](#what-is-cloned-citations-in-clone-accountssh) · [Oracle pusher](#oracle-pusher-task-13--the-g-7-instrument) · [Guardian deploy](#deploy-the-guardian-superseded--genesis-injected-see-provisionts) · [Health checks](#health-checks)
+
 `solana-test-validator` **agave 4.4.2** (superseded from the 3.1.10 pin — see
 "Validator version supersession" below), cloned from mainnet-beta: the Phoenix
 Eternal, Hawkeye and Flight programs plus the production accounts the guardian's

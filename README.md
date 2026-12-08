@@ -1,184 +1,173 @@
-# belay
+<div align="center">
 
-**A delegating risk-limiter for Phoenix perps accounts: the owner keeps the vault, the agent gets a rope.**
+<img src="docs/media/hero.png" alt="belay — the guardian seat for delegated Phoenix perps trading" width="720">
 
-belay sits between a trading agent and a Phoenix trade account. The owner signs one `DelegateTrader` transaction that sets belay's policy PDA as the account's `position_authority` — Phoenix's own delegation primitive, which can trade but "cannot withdraw collateral from Phoenix". From then on, every order an allowlisted agent signs is checked on-chain against the owner's mandate — leverage cap, market allowlist, daily-loss rope — before it reaches the venue, and refused with a typed, on-chain reason if it exceeds the rope. The owner's wallet never gives up custody, keeps deposits, withdrawals and direct trading, and can revoke in one transaction.
+**One transaction delegates. Every order after that walks the rope.**
 
-belay is not a dashboard, not a bot, and not insurance. It is a small enforcement program in the signature path, plus the backend and UI that make its behavior honest to read: every refusal, fill, trip and margin read is displayed with its type, its as-of, and its limits.
+[![Live demo](https://img.shields.io/badge/live-belay.rectorspace.com-ff5a00)](https://belay.rectorspace.com)
+[![Program tests](https://img.shields.io/badge/program%20tests-66%20pass-4ade80)](#test-suite)
+[![Backend tests](https://img.shields.io/badge/backend%20tests-177%20pass-4ade80)](#test-suite)
+[![Frontend tests](https://img.shields.io/badge/frontend%20tests-146%20pass-4ade80)](#test-suite)
+[![Gate evidence](https://img.shields.io/badge/gates-4%2F7%20green%20·%203%20documented-ff8a3d)](#gate-evidence)
+[![Demo](https://img.shields.io/badge/demo-labelled%20mainnet%20fork-ff8a3d)](#proven-where)
 
-> Gate rows carry the 2026-12-08 timed-window outcome (Dec-7 23:45Z → Dec-8 02:0xZ): **4/7 GREEN** — g1/g4/g5/g6 pass:true (evidence committed @1549fa2, pushed); g2/g3 and g7 are WALL-6-documented, not failures to re-run. WALL-6 layers 1–4 live in the plan-end record.
+</div>
 
-## Status
+> **Canonical demo:** <https://belay.rectorspace.com> · **Pitch video:** [`docs/media/pitch.mp4`](docs/media/pitch.mp4) ([stream](https://zw0myaqsu5aauaez.public.blob.vercel-storage.com/pitch-final.mp4)) · **Technical video:** ([stream](https://zw0myaqsu5aauaez.public.blob.vercel-storage.com/tech-final.mp4))
 
-Spec-first build, 2026-12-05 → 2026-12-08. Seven documents of record were written, reviewed and approved first; three implementation plans were derived from them; the code exists to satisfy the specs, branch by branch.
+belay is an **on-chain guardian, not a dashboard**. The owner signs one `DelegateTrader` transaction making belay's policy PDA the `position_authority` on their own Phoenix trader account — custody never moves. From then on, every risk-increasing order an agent signs CPIs through the guardian, which enforces the rope **before the venue ever sees the order**: leverage cap, market allowlist, daily-loss limit, oracle tripwire. Refusals are typed, on-chain, first-class events. Risk-reducing actions are never blocked. The owner keeps full control the entire time.
 
-| Document | Contents |
+---
+
+## Table of contents
+
+- [The 30-second version](#the-30-second-version)
+- [The problem](#the-problem)
+- [The guardian model](#the-guardian-model)
+- [Architecture](#architecture)
+- [The check ladder](#the-check-ladder)
+- [Live demo](#live-demo)
+- [Proven where?](#proven-where)
+- [Gate evidence](#gate-evidence)
+- [Test suite](#test-suite)
+- [Quickstart](#quickstart)
+- [Repository layout](#repository-layout)
+- [Limitations (stated, not discovered)](#limitations-stated-not-discovered)
+- [Roadmap](#roadmap)
+- [FAQ](#faq)
+- [License](#license)
+
+## The 30-second version
+
+- **The problem:** delegated trading on Phoenix is all-or-nothing. Hand an agent `position_authority` and nothing on-chain stops a bad config from sizing 20×, trading unapproved markets, or bleeding the account one bad loop at a time.
+- **The belay answer:** a policy program takes the delegation seat. The owner's rope — leverage cap, allowlist, daily loss, slippage — is enforced by CPI, pre-sign, with typed on-chain refusals.
+- **The proof:** 66 program tests against real Phoenix binaries, 177 backend, 146 frontend; 4 of 7 gate artifacts green with machine-written evidence in this tree; the demo runs on a labelled mainnet fork of Phoenix's production programs.
+- **The honesty rule:** every displayed number carries its as-of and a fork chip. We never claim mainnet while running the fork. Beta, unaudited.
+
+## The problem
+
+Delegated trading today is all-or-nothing:
+
+| Today | What it means |
 |---|---|
-| `docs/PRD.md` | Problem, users, 116-build field calibration, viability verdict, frozen judge path, phases, hardening classes |
-| `docs/DESIGN.md` | FR-01…17, domain model `[NORMATIVE]`, mechanism and alternatives, judge path, demo storyboard, descope order |
-| `docs/PROGRAM-SPEC.md` | The on-chain program: 14 instructions, PDAs, events, typed errors, fail-closed rules, LiteSVM test map |
-| `docs/SPEC-BE.md` | Backend plane: stack pins, 16-endpoint API contract, domain math, gates G-1…G-7, invariants S-1…S-11, test strategy |
-| `docs/SPEC-FE.md` | Frontend: state machine, fetch contracts, component contracts, a11y, CSP, demo invariants as tests |
-| `docs/SPEC-UIUX.md` | Design language, tokens, honesty copy (binding, §11), IA, screen inventory, accessibility |
-| `docs/DESIGN-ADR.md` | ADR-1…13 with status, resolved RECTOR decisions, license discipline |
+| Agent holds `position_authority` | It can size 20×, trade any market, withdraw — the venue enforces its own solvency, not your intent |
+| Dashboard "limits" | Client-side, unenforced, decorative |
+| Custodial vaults | The program takes the account — trust the operator, hope the smart contracts hold |
+| Nothing at all | One bad loop bleeds the account; manual traders already bear most liquidations, unattended agents multiply it |
 
-Build state (2026-12-08): program + backend merged to `main` @ `34f4cd9`; frontend lives on `feat/belay-build-fe` @ `80184dd` (separate worktree, merge decision pending):
+What's missing is an **enforcement seat between the agent's signature and the venue**.
 
-| Plane | Branch | Tests | Notes |
-|---|---|---|---|
-| Program + backend | `main` @ `34f4cd9` | program 66/66 (LiteSVM, real Phoenix binaries) · backend 171/171 · `tsc --noEmit` 0 · branches coverage **89.58%** (1153/1287, all four metrics ≥80) | enforcement core, fork lab, full backend plane incl. daemon keeper and alerts |
-| Frontend | `feat/belay-build-fe` @ `80184dd` | 146/146 Playwright · `tsc` 0 · `eslint` 0 | twelve-route instrument UI, a11y suite, production CSP, demo invariants as tests |
+## The guardian model
 
-## What belay is — and is not
-
-- **Not a dashboard.** No heatmaps, leaderboards or funding analytics. The one screen that matters is the rope and what the agent did against it.
-- **Not custody.** The program holds `position_authority` — trade-only by Phoenix's own account model — never the wallet authority, never collateral. Binding the owner's own wallet is out of scope by design.
-- **Not insurance.** No payout after a loss. The rope stops new risk from being added; it does not close positions (the keeps-losing line in the UI says exactly that), and the optional auto-close is a reduce-only market close, off by default.
-
-## Architecture at a glance
-
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" font-family="ui-monospace, monospace" font-size="13" role="img" aria-label="belay architecture: owner delegates to policy PDA, agent orders cross the on-chain rope before the Phoenix CPI, ledger and UI report honestly">
-  <defs>
-    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="currentColor" opacity="0.7"/>
-    </marker>
-  </defs>
-  <g fill="none" stroke="currentColor" stroke-width="1.25" opacity="0.95">
-    <!-- Owner -->
-    <rect x="20" y="40" width="170" height="74" rx="4"/>
-    <text x="105" y="66" text-anchor="middle" fill="currentColor" stroke="none">Owner wallet</text>
-    <text x="105" y="86" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">full custody, always</text>
-    <!-- Policy program -->
-    <rect x="330" y="28" width="250" height="98" rx="4"/>
-    <text x="455" y="52" text-anchor="middle" fill="currentColor" stroke="none">belay policy program (PDA)</text>
-    <text x="455" y="72" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">position_authority seat</text>
-    <text x="455" y="92" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">rope: leverage · markets · daily loss</text>
-    <text x="455" y="110" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">tripwire at order time</text>
-    <!-- Agent -->
-    <rect x="20" y="170" width="170" height="74" rx="4"/>
-    <text x="105" y="196" text-anchor="middle" fill="currentColor" stroke="none">Agent key</text>
-    <text x="105" y="216" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">signs order intent</text>
-    <!-- Phoenix -->
-    <rect x="700" y="28" width="230" height="98" rx="4"/>
-    <text x="815" y="52" text-anchor="middle" fill="currentColor" stroke="none">Phoenix perps</text>
-    <text x="815" y="72" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">CPI via phoenix-rise</text>
-    <text x="815" y="92" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">Hawkeye return-data check</text>
-    <text x="815" y="110" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">Flight builder fee → policy</text>
-    <!-- Backend plane -->
-    <rect x="330" y="170" width="250" height="98" rx="4"/>
-    <text x="455" y="194" text-anchor="middle" fill="currentColor" stroke="none">Backend plane (Vercel)</text>
-    <text x="455" y="214" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">ingest → Neon ledger → SSE</text>
-    <text x="455" y="234" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">daemon: subscriber + keeper</text>
-    <text x="455" y="254" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">typed alert fan-out</text>
-    <!-- UI -->
-    <rect x="700" y="170" width="230" height="98" rx="4"/>
-    <text x="815" y="194" text-anchor="middle" fill="currentColor" stroke="none">Instrument UI (Next.js)</text>
-    <text x="815" y="214" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">rope · refusals · agreement</text>
-    <text x="815" y="234" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">as-of + Modelled + fork chips</text>
-    <text x="815" y="254" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">honest copy (S-10)</text>
-    <!-- Refusal / fill outcomes -->
-    <rect x="330" y="306" width="600" height="46" rx="4"/>
-    <text x="630" y="326" text-anchor="middle" fill="currentColor" stroke="none">every outcome typed and logged: Refusal (reason code) · Filled · Tripwire (reduce-only) · Killed</text>
-    <text x="630" y="344" text-anchor="middle" fill="currentColor" stroke="none" opacity="0.65">open positions can keep losing after the limit — the rope stops new risk, it does not close positions</text>
-    <!-- arrows -->
-    <g marker-end="url(#arr)" stroke-width="1.5">
-      <line x1="190" y1="70" x2="322" y2="70"/>   <!-- owner delegates -->
-      <line x1="190" y1="207" x2="322" y2="120"/> <!-- agent intent to program -->
-      <line x1="580" y1="70" x2="692" y2="70"/>   <!-- CPI -->
-      <line x1="455" y1="126" x2="455" y2="162"/> <!-- program logs to ingest -->
-      <line x1="580" y1="215" x2="692" y2="215"/> <!-- SSE to UI -->
-    </g>
-  </g>
-  <g fill="currentColor" stroke="none" font-size="11" opacity="0.65">
-    <text x="196" y="60">1 tx · DelegateTrader</text>
-    <text x="196" y="186">order intent</text>
-    <text x="592" y="60">CPI, rope pre-checked</text>
-    <text x="463" y="150">events</text>
-    <text x="592" y="207">SSE / polls</text>
-  </g>
-</svg>
-
-Three planes, one contract each: the program enforces (SPEC-BE §6 invariants, PROGRAM-SPEC fail-closed rules), the backend records and relays (SPEC-BE §8 API contract, Neon as the only durable store), the UI renders the contract verbatim (SPEC-FE state machine, SPEC-UIUX §11 copy deck). The fork lab (`infra/fork/`) runs Phoenix's production programs against a cloned mainnet state with a controlled Pyth pusher, so every gate exercises the real venue binaries — labelled "fork" on every surface that serves its data.
-
-## How Solana is used
-
-| Surface | Use | Guarantee |
-|---|---|---|
-| Phoenix `DelegateTrader` / `position_authority` | Delegation seat for the policy PDA on the owner's existing account | Trade-only by the venue's own account model; withdrawal is authority-only and rejected |
-| Anchor program + `phoenix-rise` 0.17.0 (`features = ["cpi"]`) | Rope checks pre-CPI; typed CPI contexts into Phoenix | Fail-closed: every refusal typed, on-chain, logged |
-| Hawkeye return-data verification | Program id of CPI return data asserted against `RiSeVw…pgQj` | Margin reads inside the transaction, verified at the ABI boundary |
-| Flight builder codes | Builder fee accrues to the policy program's code | Fee path proven by gate G-3 |
-| PDAs + allowlist | Policy, agents, trip state | Unauthenticated risk-increasing order → `UnauthorizedAgent` (G-6) |
-| LiteSVM with real Phoenix binaries | Program test suite (66/66) | Tests run the true CPI path, not a mock venue |
-| Helius RPC (the one deliberate external) | Fork-RPC read path, tx submission | Provider contract pinned in SPEC-BE §1 |
-
-## Gate evidence (G-1…G-7)
-
-Each gate has an executable pass criterion (SPEC-BE §11) and a committed evidence file under `infra/fork/gates/` → `evidence/g{1..7}.json`. The 2026-12-08 timed window (snapshot 23:45:37Z @ slot 34373, equity 36326c spot-priced; promote 00:00:30Z; gates 01:00Z) landed:
-
-| Gate | Claim | Status 2026-12-08 |
-|---|---|---|
-| G-1 | `DelegateTrader` to the policy PDA; `position_authority` == policy PDA | **GREEN** (pass:true) |
-| G-2 | CPI order lands (Phoenix via the program) | **WALL-6 layer 2** — the order lands; only the trip_close builder-fee tail aborts (0x5004) against the cloned production permission seat's debt-laden collateral. Fork-state, not code; RECTOR wall-accepted. |
-| G-3 | Flight builder fee accrues to the policy | **WALL-6 layer 2** — same builder-fee tail abort on the cloned seat |
-| G-4 | One-transaction revoke restores the wallet | **GREEN** (pass:true) |
-| G-5 | Program's Hawkeye margin equals Phoenix API within `T = 10 bp` | **GREEN** (pass:true) |
-| G-6 | Stranger refused `UnauthorizedAgent`; allowlisted agent passes | **GREEN** (pass:true — the earlier 0x6004 refusal was the non-activated-trader class, fixed by the six-cap grant) |
-| G-7 | Fork liveness: pusher stopped → typed tripwire refusal; resumed → restored | **WALL-6 layer 3** — repaired (harness staleness + the `Tripped` over-assertion removed per SPEC-BE), then walled: g6 requires div≈0 while g7's stop/resume cycle spikes divergence past the 100 bp band on this venue build |
-
-The honest claim: **four of seven gates green** (g1/g4/g5/g6 pass:true, evidence committed @1549fa2 and pushed), the other three diagnosed to a documented fork-state wall (WALL-6, layers 1–4 ledgered) — the boundary is stated, never asserted away.
-
-## Typed failures
-
-Refusals are product data, not errors: each carries a typed reason (`LeverageCapExceeded`, `MarketNotAllowed`, `ExposureCapExceeded`, `StaleBaseline`, `VenueTripwire`, `UnauthorizedAgent`, …) rendered by name in the UI and in the activity log, alongside the fills. The stale-baseline banner tells the owner exactly what still works (closing, cancelling) and what is refused (new risk), with a one-signature refresh.
-
-## Hackathon context
-
-| Date (UTC) | Event |
+| Property | How |
 |---|---|
-| 2026-12-05 | Docs of record approved; plans 1–3 go |
-| 2026-12-06 | Program core closed (66/66); backend plane 11/12 built; frontend closed (146/146); timed run #1 |
-| 2026-12-07 | Funded gate re-run; backend Task 12; Plan 2 final review + coverage gate |
-| 2026-12-08 21:00 | Submissions close |
-| through 2026-12-15 | Judging |
+| **Delegation** | Owner signs one `DelegateTrader` tx → policy PDA becomes `position_authority` on the owner's existing Phoenix trader account |
+| **The rope** | Max leverage · market allowlist · daily-loss limit ("stops adding risk after $X lost today") · exposure caps · slippage band |
+| **Enforcement** | Guardian CPI checks the rope, then forwards to Phoenix — typed `Refusal` with the check index on every bound |
+| **Tripwire** | Oracle staleness/divergence flips the policy to reduce-only automatically, on-chain, at order time |
+| **Kill switch** | Owner-only, one signature; permissionless `reduce_only_close` / `cancel_all` / condition-gated `trip` work without our keeper |
+| **Custody** | None. The owner's wallet keeps full control; the seat only trades |
 
-## Setup
+## Architecture
 
-Program + backend on `main`; frontend on `feat/belay-build-fe` (separate checkout/worktree) until the FE merge lands:
-
-```sh
-npm install
-
-# program suite (66/66): entry point npm run test — the known-answer file
-# imports the owning test modules 02–10, so the whole spine executes once
-# (TEST-COUNTS.md). Prerequisite: build the program first — the LiteSVM
-# harness loads program/target/deploy/guardian.so and fails with
-# "run anchor build first" without it (on a fresh clone, restore the pinned
-# deploy keypair per program/VERSIONS.md before building).
-cd program && anchor build && cd ..
-npm run test                      # 66/66
-npm run test:be                   # backend plane — 171/171
-npm run typecheck                 # tsc --noEmit — 0 errors, standing gate
-
-git checkout feat/belay-build-fe  # frontend (until the merge lands)
-npm install
-npm run test:fe                   # Playwright incl. a11y (axe), CSP and demo-invariant suites — 146/146
-npm run lint
-npm run typecheck
+```mermaid
+flowchart LR
+    O[Owner wallet<br>keeps custody] -->|DelegateTrader · 1 tx| G
+    A[Agent keys<br>allowlisted] -->|signs order| G
+    subgraph G[Guardian program · policy PDA]
+        R[rope checks<br>§3.9 ladder]
+    end
+    G -->|CPI only after rope passes| P[Phoenix venue]
+    K[Keeper + permissionless trip] -.-> G
 ```
 
-The fork lab and gate runners live under `infra/fork/` on the build branch (validator boot, controlled Pyth pusher, `run-gates.sh`). Runtime configuration is environment-only (`.env.example` lists names; no secret material is in-repo). The demo environment is a labelled mainnet fork — every fork-sourced number carries the fork chip in the UI.
+The program reads the oracle price account itself — staleness via slot age, divergence vs the mark — **before any CPI**. The venue tripwire is enforced on-chain at order time; the keeper only observes and demonstrates.
+
+## The check ladder
+
+Every risk-increasing `order` walks the same fixed ladder; the **first failure is the typed outcome**, with the check index recorded in the refusal event ([PROGRAM-SPEC §3.9](docs/PROGRAM-SPEC.md)):
+
+| # | Check | Refusal |
+|---|---|---|
+| 1 | Signer ∈ {owner} ∪ allowlisted agents (S-1) | `UnauthorizedAgent` |
+| 2 | `trip_state`: `killed` refuses risk-increasing for everyone (owner reduce-only/cancel pass); `reduce_only` refuses risk-increasing (S-2) | `VenueTripwire` / kill refusal |
+| 3 | `position_authority` == policy PDA (S-5) | `NotDelegated` |
+| 4 | Baseline valid: newest pre-midnight snapshot ≤ 60 min — risk-increasing only (S-11) | `StaleBaseline` |
+| 5 | On-chain tripwire: oracle slot age and divergence vs the mark, read at order time — breach flips `trip_state → reduce_only` | `VenueTripwire` |
+| 6 | Daily loss `D = B − E_now` under limit, equity via `hawkeye::ViewMargin` — risk-increasing only (ADR-5) | `DailyLossLimit` |
+| 7 | Market allowlist · exposure headroom · post-fill leverage cap | `MarketNotAllowed` / `ExposureCapExceeded` / `LeverageCapExceeded` |
+| 8 | Limit-price band vs reference, or post-only (S-3) | `SlippageBandExceeded` |
+
+Refused orders write nothing. Reduce-only orders skip checks 4–6's refusal paths (they pass under `StaleBaseline` and `DailyLossLimit`) but never skip 1–3 — **the rope never blocks you from getting safer**.
+
+## Live demo
+
+<https://belay.rectorspace.com> — the instrument, deployed: landing renders the read path before any wallet connects, every number carries its as-of and a fork chip, and the health endpoint degrades honestly when a probe can't answer.
+
+[![The rope refusing a risk-increasing order, on-chain](docs/screenshots/refusal-terminal.png)](https://zw0myaqsu5aauaez.public.blob.vercel-storage.com/pitch-final.mp4)
+
+*Click the frame to watch the pitch video (2:49) — the agent's order refused with `StaleBaseline`, the owner's kill switch, the post-kill refusal, live on the fork.*
+
+| Landing (pre-wallet) | Connect | Armed (honest degraded state) |
+|---|---|---|
+| ![Landing](docs/screenshots/landing.png) | ![Connect](docs/screenshots/connect.png) | ![Armed](docs/screenshots/armed.png) |
+
+The armed page above renders the honest state of a stream that is not connected — placeholders stay placeholders. We don't fake freshness.
+
+## Proven where?
+
+On a **labelled mainnet fork**: Phoenix Eternal, Hawkeye and Flight cloned from mainnet-beta into an agave 4.4.2 test validator (execution parity via `--clone-feature-set`), plus the production SOL-PERP market, the oracle surface and the collateral-transfer permission account. The fork lab lives in [`infra/fork/`](infra/fork/README.md) — provisioned genesis overrides, a controllable oracle pusher, and the gate runner that writes the evidence.
+
+- Every screen in the demo carries the fork chip and its as-of slot.
+- The pitch claims "**proven on a mainnet fork, mainnet-ready**" — never "on mainnet".
+- The mainnet deploy is a **stated stretch** (G-2), not taken.
+
+## Gate evidence
+
+Machine-written evidence, committed to [`infra/fork/gates/evidence/`](infra/fork/gates/evidence/):
+
+| Gate | Claim | Result |
+|---|---|---|
+| G-1 | `DelegateTrader` → `position_authority` = policy PDA | ✅ pass — [`g1.json`](infra/fork/gates/evidence/g1.json) |
+| G-4 | Revoke in one transaction, no program cooperation | ✅ pass — [`g4.json`](infra/fork/gates/evidence/g4.json) |
+| G-5 | Hawkeye margin vs venue model, same slot, ≤ 10 bp | ✅ pass — [`g5.json`](infra/fork/gates/evidence/g5.json) |
+| G-6 | UnauthorizedAgent refused · allowlisted agent passes | ✅ pass — [`g6.json`](infra/fork/gates/evidence/g6.json) |
+| G-2 / G-3 / G-7 | CPI fill landing · builder-fee tail · fork liveness both ways | ⚠️ documented fork-state wall (WALL-6) — [`g2.json`](infra/fork/gates/evidence/g2.json) · [`g3.json`](infra/fork/gates/evidence/g3.json) · [`g7.json`](infra/fork/gates/evidence/g7.json) |
+
+The three walls are diagnosed and ledgered — **shown, not hidden**. A pitch that claims green gates it doesn't have fails the same honesty bar this product enforces.
+
+## Test suite
+
+| Suite | Count | Runner | What it proves |
+|---|---|---|---|
+| Program | 66 pass / 0 fail | LiteSVM + real Phoenix binaries (`npm test`) | Every S-invariant, each with its negative test |
+| Backend | 177 pass / 0 fail | `npm run test:be` | Ingest identity, read models, tx APIs, SSE resume, alerts |
+| Frontend | 146 pass / 0 fail | Playwright (`npm run test:fe`) | Routes, tokens, a11y, journey — including `demo_1…demo_10`, the ten numbered judge-path assertions |
+
+The judge path **is** a test script: `tests/fe/09-demo.spec.ts` pins the demo invariants (landing pre-wallet, mandate assembly, refusal surfacing, stream-kill → Last-Event-ID resume) as tests before they are demo steps.
+
+## Quickstart
+
+```bash
+git clone https://github.com/RECTOR-LABS/belay && cd belay
+npm install
+npm test              # program suite (LiteSVM, 66)
+npm run test:be       # backend suite (177)
+npm run test:fe       # frontend suite (Playwright, 146)
+```
+
+The fork lab (validator boot, oracle pusher, gate runner) is documented in [`infra/fork/README.md`](infra/fork/README.md) — it clones production Phoenix state into a local agave 4.4.2 validator and needs a mainnet RPC URL in `FORK_MAINNET_RPC_URL`. Runtime configuration is environment-only; [` .env.example`](.env.example) lists the names, no secret material is in-repo.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `docs/` | The seven documents of record (this README excluded until approved) |
 | `program/` | Anchor enforcement program, `TEST-COUNTS.md` lockstep |
 | `services/`, `db/`, `daemon/` | Backend plane: adapters, ingest, read model, tx APIs, SSE, alerts, keeper |
 | `app/`, `components/`, `lib/`, `hooks/` | Next.js instrument UI |
 | `infra/fork/` | Fork lab: validator, pusher control, gate runners, evidence |
-| `tests/` | `tests/guardian/` (program), `tests/be/` (backend), `tests/fe/` (Playwright) |
+| `tests/` | `tests/guardian/` (program) · `tests/be/` (backend) · `tests/fe/` (Playwright) |
+| `docs/` | The documents of record: `DESIGN-ADR.md`, `DESIGN.md`, `PRD.md`, `PROGRAM-SPEC.md`, `SPEC-BE.md`, `SPEC-FE.md`, `SPEC-UIUX.md` |
 
 ## Limitations (stated, not discovered)
 
@@ -188,6 +177,25 @@ The fork lab and gate runners live under `infra/fork/` on the build branch (vali
 - The demo is a labelled mainnet fork, lab-run; mainnet deploy is a stretch trigger, not taken.
 - The program is beta and unaudited. What Phoenix itself accepts under a stale oracle feed is unverified; belay's own refusals and exits through it are the verified surface.
 
+## Roadmap
+
+| Phase | Item | Status |
+|---|---|---|
+| Stretch | Mainnet deploy of the guardian program (G-2) | stated, not taken |
+| Roadmap | Jupiter perps delegation binding | awareness, no delegation surface yet |
+| Roadmap | Pacifica / GM Trade venue grades | roadmap only — never listed as live |
+| Recorded | Second RPC provider behind retry/failover; webhook gap reconciliation | expansion, recorded in [DESIGN-ADR](docs/DESIGN-ADR.md) |
+
+## FAQ
+
+**Why a CPI and not an off-grid pre-check?** Off-grid checks are advisory — the venue never sees them. A CPI refusal is on-chain, typed, evented, and ordered before the venue's own risk engine; it binds whoever signs through the guardian.
+
+**Can the agent drain the account?** No. The delegated seat only trades. Withdrawals fail with Phoenix's own authority check — collateral movement isn't part of the seat.
+
+**What stops belay from being the rug?** Custody never moves. The mandate binds the program, not the operator; the kill switch and permissionless reduce-only surface work without our keeper; the program is upgrade-authority-pinned and its id is displayed on every screen.
+
+**Why is the demo a fork?** Phoenix's production programs, cloned — real state, real CPI, no mainnet gamble on the demo's critical path, labelled everywhere. A localnet mock would prove less; an unlabelled fork would be an honesty violation.
+
 ## License
 
-None — all rights reserved, per the approval-gate resolution (2026-12-05). Adopted open-source components and their licenses are recorded in `docs/DESIGN-ADR.md` (ADR-12): Apache-2.0/MIT adopted (shadcn/ui, Percolator Launch patterns, Harness logic, lightweight-charts, Tremor Raw accents); AGPL/BSL sources reference-only, no code.
+None — all rights reserved, per the approval-gate resolution (2026-12-05). Adopted open-source components and their licenses are recorded in [`docs/DESIGN-ADR.md`](docs/DESIGN-ADR.md) (ADR-12).
