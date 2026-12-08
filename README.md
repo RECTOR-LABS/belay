@@ -106,7 +106,7 @@ Refused orders write nothing. Reduce-only orders skip checks 4–6's refusal pat
 
 [![The rope refusing a risk-increasing order, on-chain](docs/screenshots/refusal-terminal.png)](https://zw0myaqsu5aauaez.public.blob.vercel-storage.com/pitch-final.mp4)
 
-*Click the frame to watch the pitch video (2:49) — the agent's order refused with `StaleBaseline`, the owner's kill switch, the post-kill refusal, live on the fork.*
+*Click the frame to watch the pitch video (2:57) — the agent's order refused with `StaleBaseline`, the owner's kill switch, the post-kill refusal, live on the fork.*
 
 | Landing (pre-wallet) | Connect | Armed (honest degraded state) |
 |---|---|---|
