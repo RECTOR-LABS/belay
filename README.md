@@ -6,7 +6,7 @@ belay sits between a trading agent and a Phoenix trade account. The owner signs 
 
 belay is not a dashboard, not a bot, and not insurance. It is a small enforcement program in the signature path, plus the backend and UI that make its behavior honest to read: every refusal, fill, trip and margin read is displayed with its type, its as-of, and its limits.
 
-> Gate rows below carry the timed run #1 status (2026-12-06); G-2/G-3/G-6/G-7 await the funded re-run (2026-12-07) and their rows must be re-verified before this text ships.
+> Gate rows carry the 2026-12-08 timed-window outcome (Dec-7 23:45Z → Dec-8 02:0xZ): **4/7 GREEN** — g1/g4/g5/g6 pass:true (evidence committed @1549fa2, pushed); g2/g3 and g7 are WALL-6-documented, not failures to re-run. All seven layers of context live in the plan-end record.
 
 ## Status
 
@@ -22,14 +22,12 @@ Spec-first build, 2026-12-05 → 2026-12-08. Seven documents of record were writ
 | `docs/SPEC-UIUX.md` | Design language, tokens, honesty copy (binding, §11), IA, screen inventory, accessibility |
 | `docs/DESIGN-ADR.md` | ADR-1…13 with status, resolved RECTOR decisions, license discipline |
 
-Build state at drafting time (2026-12-06, branch heads pinned):
+Build state at the timed window's heads (2026-12-08; all three planes merged to `main` @ `34f4cd9`):
 
-| Plane | Branch | Tests | Notes |
-|---|---|---|---|
-| Program + backend | `feat/belay-build` @ `7f70f43` | program 66/66 (LiteSVM, real Phoenix binaries) · backend 107/107 · `tsc --noEmit` 0 | enforcement core, fork lab, full backend plane incl. daemon keeper and alerts |
-| Frontend | `feat/belay-build-fe` @ `80184dd` | 146/146 Playwright · `tsc` 0 · `eslint` 0 | twelve-route instrument UI, a11y suite, production CSP, demo invariants as tests |
-
-Counts move as remaining work lands (backend Task 12, Plan 2 final review + coverage gate, FE merge decision); each is reproducible from the committed commands in Setup.
+| Plane | Tests | Notes |
+|---|---|---|
+| Program + backend | program 66/66 (LiteSVM, real Phoenix binaries) · backend 171/171 · `tsc --noEmit` 0 · branches coverage **89.58%** (1153/1287, all four metrics ≥80) | enforcement core, fork lab, full backend plane incl. daemon keeper and alerts |
+| Frontend | 146/146 Playwright · `tsc` 0 · `eslint` 0 | twelve-route instrument UI, a11y suite, production CSP, demo invariants as tests |
 
 ## What belay is — and is not
 
@@ -116,19 +114,19 @@ Three planes, one contract each: the program enforces (SPEC-BE §6 invariants, P
 
 ## Gate evidence (G-1…G-7)
 
-Each gate has an executable pass criterion (SPEC-BE §11) and a committed evidence file under `infra/fork/gates/` → `evidence/g{1..7}.json`. Timed run #1 executed 2026-12-06 01:00Z on the fork:
+Each gate has an executable pass criterion (SPEC-BE §11) and a committed evidence file under `infra/fork/gates/` → `evidence/g{1..7}.json`. The 2026-12-08 timed window (snapshot 23:45:37Z @ slot 34373, equity 36326c spot-priced; promote 00:00:30Z; gates 01:00Z) landed:
 
-| Gate | Claim | Status 2026-12-06 |
+| Gate | Claim | Status 2026-12-08 |
 |---|---|---|
-| G-1 | `DelegateTrader` to the policy PDA; `position_authority` == policy PDA | GREEN |
-| G-2 | CPI order lands (Phoenix via the program) | RE-RUN 12-07 — one-way door diagnosed (open needs D < L, trip needs D ≥ L; zero-collateral baseline made trip_close unreachable) |
-| G-3 | Flight builder fee accrues to the policy | RE-RUN 12-07 — same door |
-| G-4 | One-transaction revoke restores the wallet | GREEN |
-| G-5 | Program's Hawkeye margin equals Phoenix API within `T = 10 bp` | GREEN |
-| G-6 | Stranger refused `UnauthorizedAgent`; allowlisted agent passes | RE-RUN 12-07 — encode-path bug fixed in the fix wave |
-| G-7 | Fork liveness: pusher stopped → typed tripwire refusal; resumed → restored | RE-RUN 12-07 — same fix |
+| G-1 | `DelegateTrader` to the policy PDA; `position_authority` == policy PDA | **GREEN** (pass:true) |
+| G-2 | CPI order lands (Phoenix via the program) | **WALL-6 layer 2** — the order lands; only the trip_close builder-fee tail aborts (0x5004) against the cloned production permission seat's debt-laden collateral. Fork-state, not code; RECTOR wall-accepted. |
+| G-3 | Flight builder fee accrues to the policy | **WALL-6 layer 2** — same builder-fee tail abort on the cloned seat |
+| G-4 | One-transaction revoke restores the wallet | **GREEN** (pass:true) |
+| G-5 | Program's Hawkeye margin equals Phoenix API within `T = 10 bp` | **GREEN** (pass:true) |
+| G-6 | Stranger refused `UnauthorizedAgent`; allowlisted agent passes | **GREEN** (pass:true — the earlier 0x6004 refusal was the non-activated-trader class, fixed by the six-cap grant) |
+| G-7 | Fork liveness: pusher stopped → typed tripwire refusal; resumed → restored | **WALL-6 layer 3** — repaired (harness staleness + the `Tripped` over-assertion removed per SPEC-BE), then walled: g6 requires div≈0 while g7's stop/resume cycle spikes divergence past the 100 bp band on this venue build |
 
-The honest claim until the re-run lands: three of seven gates green on the first timed run, the other four diagnosed to known causes with fixes staged — the evidence set is completed, never asserted.
+The honest claim: **four of seven gates green** (g1/g4/g5/g6 pass:true, evidence committed @1549fa2 and pushed), the other three diagnosed to a documented fork-state wall (WALL-6, layers 1–4 ledgered) — the boundary is stated, never asserted away.
 
 ## Typed failures
 
@@ -146,10 +144,9 @@ Refusals are product data, not errors: each carries a typed reason (`LeverageCap
 
 ## Setup
 
-Two branches against one repo; the frontend merge decision is pending at drafting time — after it lands this collapses to a single tree and the two checkouts become one:
+One tree now (the frontend merge landed on `main`):
 
 ```sh
-git checkout feat/belay-build     # program + backend plane
 npm install
 
 # program suite (66/66): entry point npm run test — the known-answer file
@@ -160,11 +157,9 @@ npm install
 # deploy keypair per program/VERSIONS.md before building).
 cd program && anchor build && cd ..
 npm run test                      # 66/66
-npm run test:be                   # backend plane — 107/107
+npm run test:be                   # backend plane — 171/171
 npm run typecheck                 # tsc --noEmit — 0 errors, standing gate
 
-git checkout feat/belay-build-fe  # frontend (until the merge lands)
-npm install
 npm run test:fe                   # Playwright incl. a11y (axe), CSP and demo-invariant suites — 146/146
 npm run lint
 npm run typecheck
