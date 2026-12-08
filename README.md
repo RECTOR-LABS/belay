@@ -6,7 +6,7 @@ belay sits between a trading agent and a Phoenix trade account. The owner signs 
 
 belay is not a dashboard, not a bot, and not insurance. It is a small enforcement program in the signature path, plus the backend and UI that make its behavior honest to read: every refusal, fill, trip and margin read is displayed with its type, its as-of, and its limits.
 
-> Gate rows carry the 2026-12-08 timed-window outcome (Dec-7 23:45Z → Dec-8 02:0xZ): **4/7 GREEN** — g1/g4/g5/g6 pass:true (evidence committed @1549fa2, pushed); g2/g3 and g7 are WALL-6-documented, not failures to re-run. All seven layers of context live in the plan-end record.
+> Gate rows carry the 2026-12-08 timed-window outcome (Dec-7 23:45Z → Dec-8 02:0xZ): **4/7 GREEN** — g1/g4/g5/g6 pass:true (evidence committed @1549fa2, pushed); g2/g3 and g7 are WALL-6-documented, not failures to re-run. WALL-6 layers 1–4 live in the plan-end record.
 
 ## Status
 
@@ -22,12 +22,12 @@ Spec-first build, 2026-12-05 → 2026-12-08. Seven documents of record were writ
 | `docs/SPEC-UIUX.md` | Design language, tokens, honesty copy (binding, §11), IA, screen inventory, accessibility |
 | `docs/DESIGN-ADR.md` | ADR-1…13 with status, resolved RECTOR decisions, license discipline |
 
-Build state at the timed window's heads (2026-12-08; all three planes merged to `main` @ `34f4cd9`):
+Build state (2026-12-08): program + backend merged to `main` @ `34f4cd9`; frontend lives on `feat/belay-build-fe` @ `80184dd` (separate worktree, merge decision pending):
 
-| Plane | Tests | Notes |
-|---|---|---|
-| Program + backend | program 66/66 (LiteSVM, real Phoenix binaries) · backend 171/171 · `tsc --noEmit` 0 · branches coverage **89.58%** (1153/1287, all four metrics ≥80) | enforcement core, fork lab, full backend plane incl. daemon keeper and alerts |
-| Frontend | 146/146 Playwright · `tsc` 0 · `eslint` 0 | twelve-route instrument UI, a11y suite, production CSP, demo invariants as tests |
+| Plane | Branch | Tests | Notes |
+|---|---|---|---|
+| Program + backend | `main` @ `34f4cd9` | program 66/66 (LiteSVM, real Phoenix binaries) · backend 171/171 · `tsc --noEmit` 0 · branches coverage **89.58%** (1153/1287, all four metrics ≥80) | enforcement core, fork lab, full backend plane incl. daemon keeper and alerts |
+| Frontend | `feat/belay-build-fe` @ `80184dd` | 146/146 Playwright · `tsc` 0 · `eslint` 0 | twelve-route instrument UI, a11y suite, production CSP, demo invariants as tests |
 
 ## What belay is — and is not
 
@@ -144,7 +144,7 @@ Refusals are product data, not errors: each carries a typed reason (`LeverageCap
 
 ## Setup
 
-One tree now (the frontend merge landed on `main`):
+Program + backend on `main`; frontend on `feat/belay-build-fe` (separate checkout/worktree) until the FE merge lands:
 
 ```sh
 npm install
@@ -160,6 +160,8 @@ npm run test                      # 66/66
 npm run test:be                   # backend plane — 171/171
 npm run typecheck                 # tsc --noEmit — 0 errors, standing gate
 
+git checkout feat/belay-build-fe  # frontend (until the merge lands)
+npm install
 npm run test:fe                   # Playwright incl. a11y (axe), CSP and demo-invariant suites — 146/146
 npm run lint
 npm run typecheck

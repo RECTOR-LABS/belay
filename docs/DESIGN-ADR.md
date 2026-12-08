@@ -196,7 +196,7 @@ The four decisions pre-loaded by contract §7B, each with its recommended defaul
 | # | Decision | Options | Recommended default | Rationale anchor |
 |---|---|---|---|---|
 | D-1 | Stale-baseline behaviour | Fail closed for risk-increasing orders vs fail open (a soft limit the UI must label soft) | **Fail closed** — reduce-only, cancel and close stay available; a policy armed today accepts de-risk orders only until the first UTC-midnight baseline promotion, and the owner self-heals with one `snapshot_equity` signature once the window opens | S-11; a soft daily-loss limit contradicts S-10 copy discipline |
-| D-2 | Snapshot cadence | Per-order + hourly keeper snapshots vs per-order only | **Per-order + hourly keeper** — keeps StaleBaseline unreachable in normal operation and survives idle periods | S-11; FR-05 |
+| D-2 | Snapshot cadence | Per-order + hourly keeper snapshots vs per-order only | **Per-order + hourly keeper** — keeps StaleBaseline out of reach once the first baseline is promoted, and survives idle periods | S-11; FR-05 |
 | D-3 | Auto-close default | Off vs on | **Off** — the Owner opts in to a market close and its slippage | ADR-6; a default-on stranger-triggerable close is a foot-gun |
 | D-4 | Upgrade authority for the deployed build | Squads multisig vs immutable | **Squads multisig**, publishing program id, upgrade authority and last-deploy slot in the UI status line | S-7; immutable blocks the mainnet-stretch claim upgrade |
 | D-5 | Mainnet stretch trigger | Clock on "CPI proves early" | **If G-2 is green on mainnet by end of Stage 3 (Day 2), deploy; else fork-only** | DESIGN §16 Stage 3; recorded here because it bounds the stretch claim in ADR-7 |
