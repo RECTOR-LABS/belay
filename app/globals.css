@@ -1,1 +1,208 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+  Design tokens — SPEC-UIUX §1a/§10 semantic OKLCH spine (dark-default, U-2),
+  declared once here and exposed via `@theme inline`; utilities map 1:1 to
+  tokens, raw colour utilities are banned elsewhere (anti-slop 5).
+
+  Base spine: Task 1. Extended in Task 2 with the §10 tiers the brief's
+  interface list names: risk low/high, PnL pos/neg, chart slots, the neutral
+  shadow scale (anti-slop 1: ≤ 4 steps, black-alpha only), radius tokens from
+  the {2, 3, 4, 6} px set, the §10 label/micro type steps, the single motion
+  easing, the shadcn semantic slots (aliases only — the spine stays canonical)
+  and the global prefers-reduced-motion override (anti-slop 7).
+  Values are the §10 recommended defaults (hue is RECTOR's to swap; the
+  contrast floors below are binding — verified in tests/fe/02-tokens.test.ts).
+*/
+:root {
+  --background: oklch(0.13 0.006 270);
+  --surface: oklch(0.16 0.006 270);
+  --surface-raised: oklch(0.19 0.006 270);
+  --overlay: oklch(0.22 0.007 270);
+  --border: oklch(0.24 0.01 270);
+  --text: oklch(0.93 0.004 270);
+  --text-secondary: oklch(0.72 0.004 270);
+  --text-muted: oklch(0.62 0.004 270);
+  --text-faint: oklch(0.45 0.004 270);
+  --accent: oklch(0.66 0.19 35);
+  --accent-ink: oklch(0.18 0.02 35);
+  --accent-subtle: oklch(0.66 0.19 35 / 0.14);
+  --risk-medium: oklch(0.78 0.14 85);
+  --risk-low: oklch(0.7 0.06 200);
+  --risk-high: oklch(0.62 0.21 25);
+  --pnl-pos: oklch(0.75 0.17 150);
+  --pnl-neg: oklch(0.65 0.21 25);
+
+  /* Chart slots are fixed to concepts, never series indices (§10). */
+  --chart-price: var(--text);
+  --chart-liquidation: var(--risk-high);
+  --chart-limit-band: var(--accent);
+  --chart-baseline: var(--text-muted);
+  --chart-pnl-pos: var(--pnl-pos);
+  --chart-pnl-neg: var(--pnl-neg);
+  /* Positional aliases for shadcn chart configs; 1–5 map to the §10 slots. */
+  --chart-1: var(--chart-price);
+  --chart-2: var(--chart-liquidation);
+  --chart-3: var(--chart-limit-band);
+  --chart-4: var(--chart-baseline);
+  --chart-5: var(--chart-pnl-pos);
+
+  /* Radii — one radius intent from the {2, 3, 4, 6} px set (anti-slop 4). */
+  --radius-chip: 2px;
+  --radius-control: 3px;
+  --radius-card: 4px;
+  --radius-sheet: 6px;
+
+  /* Neutral shadow scale, black-alpha only, no colour halo (anti-slop 1). */
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.3);
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.4);
+  --shadow-md: 0 4px 8px -2px rgb(0 0 0 / 0.45);
+  --shadow-lg: 0 12px 24px -6px rgb(0 0 0 / 0.5);
+
+  /* Motion — one easing, two durations only (§10, anti-slop 7). */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* §10 type steps without a Tailwind native equivalent. */
+  --text-h1: 1.75rem;
+  --text-label: 0.6875rem;
+  --text-micro: 0.625rem;
+
+  /* Control heights (§10): sm 32 chips/status line/table header, md 40
+     inputs/secondary buttons/table rows, lg 48 primary CTAs/mobile targets. */
+  --control-sm: 32px;
+  --control-md: 40px;
+  --control-lg: 48px;
+}
+
+@theme inline {
+  /* Spine → utilities (Task 1). */
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-overlay: var(--overlay);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-text-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-subtle: var(--accent-subtle);
+  --color-risk-medium: var(--risk-medium);
+  --color-risk-low: var(--risk-low);
+  --color-risk-high: var(--risk-high);
+  --color-pnl-pos: var(--pnl-pos);
+  --color-pnl-neg: var(--pnl-neg);
+  --color-chart-price: var(--chart-price);
+  --color-chart-liquidation: var(--chart-liquidation);
+  --color-chart-limit-band: var(--chart-limit-band);
+  --color-chart-baseline: var(--chart-baseline);
+  --color-chart-pnl-pos: var(--chart-pnl-pos);
+  --color-chart-pnl-neg: var(--chart-pnl-neg);
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+  --font-grotesk: var(--font-space-grotesk), sans-serif;
+  --radius-chip: var(--radius-chip);
+  --radius-control: var(--radius-control);
+  --radius-card: var(--radius-card);
+  --radius-sheet: var(--radius-sheet);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --ease-standard: var(--ease-standard);
+  --text-h1: var(--text-h1);
+  --text-h1--line-height: 1.25;
+  --text-label: var(--text-label);
+  --text-label--line-height: 1.3;
+  --text-label--letter-spacing: 0.08em;
+  --text-micro: var(--text-micro);
+  --text-micro--line-height: 1.3;
+  --spacing-control-sm: var(--control-sm);
+  --spacing-control-md: var(--control-md);
+  --spacing-control-lg: var(--control-lg);
+  /* §10 pulse: 1.2 s loop, opacity only, the one standard easing. */
+  --animate-pulse: pulse-standard 1.2s var(--ease-standard) infinite;
+
+  /*
+    shadcn semantic slots — aliases onto the spine, never a second palette.
+    `accent` stays the rope orange (CTAs, focus rings, links, §10); shadcn's
+    hover fills are bound to the raised surface instead and the vendored
+    components were re-pointed accordingly (see docs/VERSIONS-FE.md).
+  */
+  --color-foreground: var(--text);
+  --color-card: var(--surface-raised);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--overlay);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-ink);
+  --color-secondary: var(--surface-raised);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--surface);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent-foreground: var(--accent-ink);
+  --color-destructive: var(--risk-high);
+  --color-destructive-foreground: var(--text);
+  --color-input: var(--border);
+  --color-ring: var(--accent);
+  --color-sidebar: var(--surface);
+  --color-sidebar-foreground: var(--text);
+  --color-sidebar-primary: var(--accent);
+  --color-sidebar-primary-foreground: var(--accent-ink);
+  --color-sidebar-accent: var(--surface-raised);
+  --color-sidebar-accent-foreground: var(--text);
+  --color-sidebar-border: var(--border);
+  --color-sidebar-ring: var(--accent);
+  /* shadcn derives sm/md/lg/xl radii; each maps to one §10 px step. */
+  --radius-sm: var(--radius-chip);
+  --radius-md: var(--radius-control);
+  --radius-lg: var(--radius-card);
+  --radius-xl: var(--radius-sheet);
+}
+
+@layer base {
+  body {
+    background: var(--background);
+    color: var(--text);
+    font-family: var(--font-mono);
+  }
+
+  /* Grotesk carries headings; mono carries UI text and numerals (§10). */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--font-grotesk);
+  }
+}
+
+/* §10 pulse — the single loading pulse: 1.2 s loop, opacity only. */
+@keyframes pulse-standard {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+/*
+  Reduced motion renders every animation's final state instantly — the global
+  override behind each animation's own declared fallback (anti-slop 7).
+*/
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
