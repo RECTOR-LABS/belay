@@ -2,7 +2,7 @@
 
 <img src="docs/media/hero.png" alt="belay — the guardian seat for delegated Phoenix perps trading" width="720">
 
-**One transaction delegates. Every order after that walks the rope.**
+**One transaction delegates. Every order after that walks the rope — leverage, market allowlist, daily loss.**
 
 [![Live demo](https://img.shields.io/badge/live-belay.rectorspace.com-ff5a00)](https://belay.rectorspace.com)
 [![Program tests](https://img.shields.io/badge/program%20tests-66%20pass-4ade80)](#test-suite)

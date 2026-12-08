@@ -6,7 +6,7 @@
 import { GITHUB_REPO_URL } from "./site.ts";
 
 export const HERO: { headline: string; quote: string; quoteSource: string } = {
-  headline: "One transaction delegates. Every order after that walks the rope.",
+  headline: "One transaction delegates. Every order after that walks the rope — leverage, market allowlist, daily loss.",
   quote:
     "give my agent a key that cannot blow the account, without handing over custody, and keep a kill switch that works when my server does not.",
   quoteSource: "docs/DESIGN.md §1 — the target user, in their own words",
