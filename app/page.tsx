@@ -6,6 +6,7 @@
 // always renders the demo Guardian.
 import Link from "next/link";
 import { DemoInstrument } from "@/components/demo-instrument";
+import { DemoVideo } from "@/components/fe/demo-video";
 import { InlineText } from "@/components/fe/inline-text";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +22,7 @@ import {
   TESTS_NOTE,
   THIRTY_SECOND,
 } from "@/lib/marketing-content";
+import { PITCH_CAPTIONS_URL, PITCH_VIDEO_URL, TECH_CAPTIONS_URL, TECH_VIDEO_URL } from "@/lib/media";
 import { GITHUB_REPO_URL } from "@/lib/site";
 
 const FORK_PROVENANCE = "Proven on a mainnet fork. Mainnet deploy pending.";
@@ -33,6 +35,11 @@ const th =
 const td = "border-b border-border py-1 pr-3 align-top";
 const extLink =
   "text-accent underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-accent";
+
+// Poster for both demo videos: the hero card frame (1280×640), served from
+// public/ — docs/media/hero.png is outside the app tree and Turbopack does
+// not resolve static image imports from there in this worktree layout.
+const heroPoster = { src: "/hero-poster.png", width: 1280, height: 640 } as const;
 
 export const metadata = { title: "belay" };
 
@@ -58,6 +65,14 @@ export default function Page() {
         </figure>
         <p className="text-micro text-text-muted">{FORK_PROVENANCE}</p>
       </header>
+
+      <DemoVideo
+        src={PITCH_VIDEO_URL}
+        captions={PITCH_CAPTIONS_URL}
+        poster={heroPoster}
+        label="belay pitch video"
+        caption="The pitch (2:57) — the agent's order refused with `StaleBaseline`, the owner's kill switch, the post-kill refusal, live on the fork."
+      />
 
       <section id="instrument" aria-labelledby="instrument-title" className="flex flex-col gap-3">
         <h2 id="instrument-title" className="font-grotesk text-h2">
@@ -219,6 +234,13 @@ export default function Page() {
           <InlineText text={TESTS_NOTE} />
         </p>
         <h3 className="font-grotesk text-h3">Technical deep-dive</h3>
+        <DemoVideo
+          src={TECH_VIDEO_URL}
+          captions={TECH_CAPTIONS_URL}
+          poster={heroPoster}
+          label="belay technical video"
+          caption="The technical video (3:44) — the Guardian program, the ingest stream, the armed surface, the test suites and the gate evidence."
+        />
       </section>
 
       <section id="provenance" aria-labelledby="provenance-title" className="flex flex-col gap-3">

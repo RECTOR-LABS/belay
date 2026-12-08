@@ -7,6 +7,7 @@
 // real fetch/SSE clients, never mock echoes.
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { buildCspHeader, rpcOriginFromEndpoint } from "../../lib/csp";
+import { BLOB_ORIGIN } from "../../lib/media";
 
 const AS_OF = { slot: 1234, at: "2026-12-06T12:03:11Z" };
 const NETWORK = "mainnet-fork";
@@ -266,6 +267,10 @@ async function expectAsOfAdjacency(page: Page) {
 
 test("demo_1_no_wallet_landing_renders_the_instrument", async ({ page }) => {
   await mockApiPlane(page, { rope: ropeFixture, positions: positionsFixture });
+  // Offline-safe video: the blob hosts the two demo recordings. A CSP-blocked
+  // load never reaches this handler and logs a "Refused to load" console line
+  // the §13 console watch fails on — routing proves the CSP admits the media.
+  await page.route(`${BLOB_ORIGIN}/**`, (route) => route.fulfill({ status: 200, contentType: "video/mp4", body: Buffer.alloc(0) }));
   // No wallet installed: the default context carries no injected provider.
   await page.goto("/?demo=1");
   const hasProvider = await page.evaluate(
@@ -291,6 +296,10 @@ test("demo_1_no_wallet_landing_renders_the_instrument", async ({ page }) => {
   await expect(page.locator("#faq h3")).toHaveCount(4);
   await expect(page.getByText("documented fork-state wall (WALL-6)").first()).toBeVisible();
   await expect(page.getByText("4 of 7 gate artifacts green").first()).toBeVisible();
+  const pitch = page.locator(`video[src="${BLOB_ORIGIN}/pitch-final.mp4"]`);
+  await expect(pitch).toHaveAttribute("controls", "");
+  await expect(pitch.locator('track[kind="captions"]')).toHaveAttribute("src", "/captions/pitch-final.vtt");
+  await expect(page.locator(`video[src="${BLOB_ORIGIN}/tech-final.mp4"] track[kind="captions"]`)).toHaveAttribute("src", "/captions/tech-final.vtt");
 });
 
 // --- §12.2: Before-you-arm CTA copy, before any signature ------------------------
@@ -686,6 +695,7 @@ test("csp_enforced_with_nonce_and_strict_dynamic", async ({ page }) => {
   // the per-request nonce (dev adds the docs' 'unsafe-eval').
   expect(csp).toMatch(/script-src 'self' 'unsafe-inline' 'strict-dynamic' 'nonce-[A-Za-z0-9+/=]+'(?: 'unsafe-eval')?/);
   expect(csp).toContain("style-src 'self' 'unsafe-inline'");
+  expect(csp).toContain(`media-src 'self' ${BLOB_ORIGIN}`);
   expect(csp).toContain("frame-ancestors 'none'");
   expect(csp).toContain("object-src 'none'");
   expect(csp).toContain("base-uri 'self'");

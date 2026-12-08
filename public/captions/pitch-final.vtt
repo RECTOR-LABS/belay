@@ -1,0 +1,217 @@
+WEBVTT
+
+00:00:02.630 --> 00:00:05.294
+Your trading agent doesn't need a vault.
+
+00:00:05.324 --> 00:00:06.834
+It needs a belay.
+
+00:00:06.864 --> 00:00:08.758
+Phoenix perps accounts now run
+
+00:00:08.788 --> 00:00:10.682
+unattended — agents sign, positions
+
+00:00:10.712 --> 00:00:13.376
+move, and nothing on-chain stops a bad
+
+00:00:13.406 --> 00:00:15.685
+config from walking the whole account
+
+00:00:15.715 --> 00:00:16.840
+off a cliff.
+
+00:00:17.570 --> 00:00:19.279
+Delegated trading today is
+
+00:00:19.309 --> 00:00:19.714
+all-or-nothing.
+
+00:00:19.744 --> 00:00:23.628
+Hand an agent the keys and it can size
+
+00:00:23.658 --> 00:00:25.802
+twenty-x, trade markets you never
+
+00:00:25.832 --> 00:00:28.846
+approved, and bleed an account one bad
+
+00:00:28.876 --> 00:00:30.585
+loop at a time.
+
+00:00:30.615 --> 00:00:33.629
+The venue enforces its own solvency, not
+
+00:00:33.659 --> 00:00:34.499
+your intent.
+
+00:00:34.529 --> 00:00:36.673
+Manual traders already bear most
+
+00:00:36.703 --> 00:00:38.412
+liquidations; unattended agents multiply
+
+00:00:38.442 --> 00:00:38.847
+that.
+
+00:00:38.877 --> 00:00:41.456
+What's missing is an enforcement seat
+
+00:00:41.486 --> 00:00:44.065
+between the agent's signature and the
+
+00:00:44.095 --> 00:00:44.500
+venue.
+
+00:00:45.230 --> 00:00:48.349
+belay is a guardian, not a dashboard.
+
+00:00:48.379 --> 00:00:51.048
+You delegate position authority to a
+
+00:00:51.078 --> 00:00:53.297
+policy program — one transaction.
+
+00:00:53.327 --> 00:00:56.446
+The rope: a leverage cap, a market
+
+00:00:56.476 --> 00:00:59.595
+allowlist, and a daily loss limit that
+
+00:00:59.625 --> 00:01:02.294
+reads "stops adding risk after fifty
+
+00:01:02.324 --> 00:01:04.994
+dollars lost today." A tripwire refuses
+
+00:01:05.024 --> 00:01:07.243
+risk-increasing orders when the oracle
+
+00:01:07.273 --> 00:01:08.143
+goes stale.
+
+00:01:08.173 --> 00:01:11.292
+And the display is honest: every number
+
+00:01:11.322 --> 00:01:13.991
+carries its as-of, and refusals are
+
+00:01:14.021 --> 00:01:16.240
+first-class, not buried in logs.
+
+00:01:16.970 --> 00:01:19.528
+Watch the fork — Phoenix's production
+
+00:01:19.558 --> 00:01:22.116
+programs, cloned, labelled as a fork
+
+00:01:22.146 --> 00:01:22.547
+everywhere.
+
+00:01:22.577 --> 00:01:25.135
+The instrument is already live before
+
+00:01:25.165 --> 00:01:28.154
+any wallet connects: the Phoenix rule is
+
+00:01:28.184 --> 00:01:31.604
+quoted on screen, and the fork chip sits
+
+00:01:31.634 --> 00:01:35.055
+in the corner. The agent asks for risk
+
+00:01:35.085 --> 00:01:37.643
+the rope doesn't allow — refused
+
+00:01:37.673 --> 00:01:39.368
+on-chain, typed reason, first-class
+
+00:01:39.398 --> 00:01:41.956
+refusal event, program log one fold
+
+00:01:41.986 --> 00:01:45.406
+away. The owner flips the kill switch —
+
+00:01:45.436 --> 00:01:46.269
+one signature.
+
+00:01:46.299 --> 00:01:49.719
+The agent's next ask is refused at the
+
+00:01:49.749 --> 00:01:51.444
+allowlist: post-kill, even allowlisted
+
+00:01:51.474 --> 00:01:54.463
+keys are done. And the display stays
+
+00:01:54.493 --> 00:01:56.620
+honest: program id, upgrade authority,
+
+00:01:56.650 --> 00:02:00.070
+fork label, beta chip — and when the
+
+00:02:00.100 --> 00:02:03.521
+fork can't prove a beat, we say so.
+
+00:02:03.551 --> 00:02:06.540
+The fill wall is documented, not hidden.
+
+00:02:07.270 --> 00:02:09.184
+This isn't a mock.
+
+00:02:09.214 --> 00:02:11.615
+Sixty-six program tests against real
+
+00:02:11.645 --> 00:02:13.559
+Phoenix binaries, one hundred
+
+00:02:13.589 --> 00:02:15.989
+seventy-seven backend tests, one hundred
+
+00:02:16.019 --> 00:02:17.447
+forty-six frontend tests.
+
+00:02:17.477 --> 00:02:20.850
+Four of seven gate artifacts pass green,
+
+00:02:20.880 --> 00:02:22.794
+with machine-written evidence committed
+
+00:02:22.824 --> 00:02:26.196
+to the tree — delegation, revoke, margin
+
+00:02:26.226 --> 00:02:27.655
+agreement, and authorization
+
+00:02:27.685 --> 00:02:28.141
+refuse-and-pass.
+
+00:02:28.171 --> 00:02:31.543
+The other three are diagnosed to a
+
+00:02:31.573 --> 00:02:33.001
+documented fork-state wall.
+
+00:02:33.031 --> 00:02:36.890
+All proven on a labelled mainnet fork —
+
+00:02:36.920 --> 00:02:39.320
+real Phoenix state, real CPI.
+
+00:02:40.050 --> 00:02:43.100
+The fork lab proves the enforcement end
+
+00:02:43.130 --> 00:02:43.980
+to end.
+
+00:02:44.010 --> 00:02:46.620
+The mainnet stretch is stated, not
+
+00:02:46.650 --> 00:02:47.060
+claimed.
+
+00:02:47.090 --> 00:02:49.700
+Beta, unaudited — yours to inspect.
+
+00:02:49.730 --> 00:02:53.220
+Give your agent the keys, not the vault.
