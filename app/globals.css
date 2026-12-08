@@ -67,6 +67,10 @@
 
   /* §10 type steps without a Tailwind native equivalent. */
   --text-h1: 1.75rem;
+  /* §10 type scale: Display is the landing headline only; H2/H3 are section and card heads. */
+  --text-display: clamp(2rem, 5vw + 1rem, 3rem);
+  --text-h2: 1.25rem;
+  --text-h3: 1rem;
   --text-label: 0.6875rem;
   --text-micro: 0.625rem;
 
@@ -115,6 +119,13 @@
   --ease-standard: var(--ease-standard);
   --text-h1: var(--text-h1);
   --text-h1--line-height: 1.25;
+  --text-display: var(--text-display);
+  --text-display--line-height: 1.05;
+  --text-display--letter-spacing: -0.02em;
+  --text-h2: var(--text-h2);
+  --text-h2--line-height: 1.3;
+  --text-h3: var(--text-h3);
+  --text-h3--line-height: 1.4;
   --text-label: var(--text-label);
   --text-label--line-height: 1.3;
   --text-label--letter-spacing: 0.08em;
