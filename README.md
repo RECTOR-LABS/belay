@@ -2,7 +2,7 @@
 
 <img src="docs/media/hero.png" alt="belay — the guardian seat for delegated Phoenix perps trading" width="720">
 
-**One transaction delegates. Every order after that walks the rope.**
+**One transaction delegates. Every order after that walks the rope — leverage, market allowlist, daily loss.**
 
 [![Live demo](https://img.shields.io/badge/live-belay.rectorspace.com-ff5a00)](https://belay.rectorspace.com)
 [![Program tests](https://img.shields.io/badge/program%20tests-66%20pass-4ade80)](#test-suite)
@@ -39,8 +39,9 @@ belay is an **on-chain guardian, not a dashboard**. The owner signs one `Delegat
 
 ## The 30-second version
 
-- **The problem:** delegated trading on Phoenix is all-or-nothing. Hand an agent `position_authority` and nothing on-chain stops a bad config from sizing 20×, trading unapproved markets, or bleeding the account one bad loop at a time.
+- **The problem:** delegated trading on Phoenix is all-or-nothing. Hand a trading bot, a script, or an AI agent `position_authority` and nothing on-chain stops a bad config from sizing 20×, trading unapproved markets, or bleeding the account one bad loop at a time.
 - **The belay answer:** a policy program takes the delegation seat. The owner's rope — leverage cap, allowlist, daily loss, slippage — is enforced by CPI, pre-sign, with typed on-chain refusals.
+- **The guarantee:** with the rope armed, a delegated agent cannot add risk past the leverage cap, outside the market allowlist, once the daily-loss limit is hit, or on a stale oracle — and the owner can end all new risk with one signature.
 - **The proof:** 66 program tests against real Phoenix binaries, 177 backend, 146 frontend; 4 of 7 gate artifacts green with machine-written evidence in this tree; the demo runs on a labelled mainnet fork of Phoenix's production programs.
 - **The honesty rule:** every displayed number carries its as-of and a fork chip. We never claim mainnet while running the fork. Beta, unaudited.
 

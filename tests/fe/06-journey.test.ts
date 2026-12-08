@@ -196,7 +196,7 @@ test("no_wallet_landing_renders_demo_instrument", async ({ page }) => {
   expect(hasProvider).toBe(false);
 
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "One transaction delegates. Every order after that walks the rope.",
+    "One transaction delegates. Every order after that walks the rope — leverage, market allowlist, daily loss.",
   );
 
   // The Phoenix rule, on screen and sourced (frozen judge-path beat 0:00).

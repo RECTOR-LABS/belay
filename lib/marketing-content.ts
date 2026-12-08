@@ -6,7 +6,7 @@
 import { GITHUB_REPO_URL } from "./site.ts";
 
 export const HERO: { headline: string; quote: string; quoteSource: string } = {
-  headline: "One transaction delegates. Every order after that walks the rope.",
+  headline: "One transaction delegates. Every order after that walks the rope — leverage, market allowlist, daily loss.",
   quote:
     "give my agent a key that cannot blow the account, without handing over custody, and keep a kill switch that works when my server does not.",
   quoteSource: "docs/DESIGN.md §1 — the target user, in their own words",
@@ -15,11 +15,15 @@ export const HERO: { headline: string; quote: string; quoteSource: string } = {
 export const THIRTY_SECOND: ReadonlyArray<{ label: string; text: string }> = [
   {
     label: "The problem",
-    text: "delegated trading on Phoenix is all-or-nothing. Hand an agent `position_authority` and nothing on-chain stops a bad config from sizing 20×, trading unapproved markets, or bleeding the account one bad loop at a time.",
+    text: "delegated trading on Phoenix is all-or-nothing. Hand a trading bot, a script, or an AI agent `position_authority` and nothing on-chain stops a bad config from sizing 20×, trading unapproved markets, or bleeding the account one bad loop at a time.",
   },
   {
     label: "The belay answer",
     text: "a policy program takes the delegation seat. The owner's rope — leverage cap, allowlist, daily loss, slippage — is enforced by CPI, pre-sign, with typed on-chain refusals.",
+  },
+  {
+    label: "The guarantee",
+    text: "with the rope armed, a delegated agent cannot add risk past the leverage cap, outside the market allowlist, once the daily-loss limit is hit, or on a stale oracle — and the owner can end all new risk with one signature.",
   },
   {
     label: "The proof",
