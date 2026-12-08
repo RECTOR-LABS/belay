@@ -20,3 +20,5 @@ tsconfig.tsbuildinfo
 
 # Playwright
 /test-results/
+.vercel
+.env*
