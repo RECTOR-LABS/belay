@@ -4,15 +4,15 @@
 
 **Scope line:** this document is normative for every server-side and on-chain-adjacent behaviour: stack and provider contracts, data model, domain math, policy checks, the BE↔FE API contract, durability, gates and tests. The frontend consumes §8 verbatim; it never calls an endpoint §8 does not define.
 
-**Normative sources + legend:** **[NORMATIVE]** = acceptance criterion (correct iff it holds); **[GATE]** = Day-1 precondition; a gate failure before Day 7 is a re-target decision, not a workaround. Authority order on conflicts: PRD > DESIGN-ADR > DESIGN > SPEC-BE > SPEC-FE > SPEC-UIUX. Current-state facts cite `artifacts/recon/NN-<file>.md` by section, read 2026-12-05 unless stated; anything not verified live is marked `[UNVERIFIED]` and listed in the unverified register.
+**Normative sources + legend:** **[NORMATIVE]** = acceptance criterion (correct iff it holds); **[GATE]** = Day-1 precondition; a gate failure before Day 7 is a re-target decision, not a workaround. Authority order on conflicts: PRD > DESIGN-ADR > DESIGN > SPEC-BE > SPEC-FE > SPEC-UIUX. Current-state facts cite the private recon archive by section (verified 2026-12-05 unless stated; primary sources archived privately); anything not verified live is marked `[UNVERIFIED]` and listed in the unverified register.
 
-> **Mandatory judge path (frozen, from `12-judge-sim.md` §6.B).** 0:00–0:20 the Phoenix rule on screen: a position authority "cannot withdraw collateral from Phoenix". 0:20–0:50 the trader's wallet signs one transaction, `DelegateTrader`, setting the policy program's PDA as `position_authority`; the mandate reads 5× maximum leverage, one market, 2% daily loss, reduce-only trip, kill switch. 0:50–1:30 the agent asks for 10× — refused on-chain, program log shown, refusal recorded; asks for 3× — filled through Flight, two signatures. 1:30–2:10 the agent attempts a withdrawal — Phoenix rejects it (authority-only instruction); the owner flips the kill switch and the agent is refused; stated plainly that the owner's own wallet keeps full control. 2:10–2:40 agreement check: the policy's Hawkeye margin read equals the Phoenix API's margin for that account. 2:40–3:00 limits: Phoenix only; binds whoever signs through the guardian, not the owner's wallet; program beta, unaudited; test counts.
+> **Mandatory judge path (frozen at the internal judge simulation, 2026-12-05).** 0:00–0:20 the Phoenix rule on screen: a position authority "cannot withdraw collateral from Phoenix". 0:20–0:50 the trader's wallet signs one transaction, `DelegateTrader`, setting the policy program's PDA as `position_authority`; the mandate reads 5× maximum leverage, one market, 2% daily loss, reduce-only trip, kill switch. 0:50–1:30 the agent asks for 10× — refused on-chain, program log shown, refusal recorded; asks for 3× — filled through Flight, two signatures. 1:30–2:10 the agent attempts a withdrawal — Phoenix rejects it (authority-only instruction); the owner flips the kill switch and the agent is refused; stated plainly that the owner's own wallet keeps full control. 2:10–2:40 agreement check: the policy's Hawkeye margin read equals the Phoenix API's margin for that account. 2:40–3:00 limits: Phoenix only; binds whoever signs through the guardian, not the owner's wallet; program beta, unaudited; test counts.
 
 ## 1. Stack and provider contracts
 
-**Application stack (normative).** Next.js 16 on **Vercel Functions with Fluid compute**, region pinned **`iad1`**, `maxDuration` set to **800 s** on every streaming route (WebSocket/SSE), the Pro-plan maximum (`05-vercel-platform-map.md` §2 [V5][V9][V10], read 2026-12-05). Schema library: **Zod** — the single source of truth for the BE↔FE boundary; every API response in §8 has a Zod schema exported from a shared package that SPEC-FE parses at the network boundary. Hashing: ledger identity is the natural key `(signature, instruction index)`; record digests use SHA-256 where a stored payload must be detected as changed. Storage: **Neon Postgres** (system of record) and **Upstash Redis** (cache, pub/sub, dedupe locks, streams) — nothing durable in function memory or local disk; local files never hold state. Hosting: Vercel Pro.
+**Application stack (normative).** Next.js 16 on **Vercel Functions with Fluid compute**, region pinned **`iad1`**, `maxDuration` set to **800 s** on every streaming route (WebSocket/SSE), the Pro-plan maximum (provider platform recon §2 [V5][V9][V10], verified 2026-12-05; archived privately). Schema library: **Zod** — the single source of truth for the BE↔FE boundary; every API response in §8 has a Zod schema exported from a shared package that SPEC-FE parses at the network boundary. Hashing: ledger identity is `(network, signature, kind-disambiguated instruction ordinal)` — same-kind bundled repeats are a documented residual, replaced when webhook-path attribution lands; record digests use SHA-256 where a stored payload must be detected as changed. Storage: **Neon Postgres** (system of record) and **Upstash Redis** (cache, pub/sub, dedupe locks, streams) — nothing durable in function memory or local disk; local files never hold state. Hosting: Vercel Pro.
 
-**Program stack (normative).** The policy program is Anchor on Rust, CPI into Phoenix through the `phoenix-rise` crate **0.17.0** (`features = ["cpi"]` typed contexts); TypeScript clients and tests use the npm `@ellipsis-labs/rise` SDK **0.13.0**. Two artifacts, both released 2026-12-04 — the crate pins the program's CPI, the npm SDK pins clients and tests; never conflated (recon `11-write-paths-and-hooks.md` §4.3 [P27], read 2026-12-05). LiteSVM fixtures run the real Phoenix binaries (§12.1).
+**Program stack (normative).** The policy program is Anchor on Rust, CPI into Phoenix through the `phoenix-rise` crate **0.17.0** (`features = ["cpi"]` typed contexts); TypeScript clients and tests use the npm `@ellipsis-labs/rise` SDK **0.13.0**. Two artifacts, both released 2026-12-04 — the crate pins the program's CPI, the npm SDK pins clients and tests; never conflated (recon write-path study §4.3 [P27], verified 2026-12-05; archived privately). LiteSVM fixtures run the real Phoenix binaries (§12.1).
 
 **Providers.** Adding a provider beyond this table is a RECTOR-approved scope change.
 
@@ -30,7 +30,7 @@
 
 ## 2. Architecture overview
 
-Shape: **Variant C, "queue-and-cursor risk and alerts plane", extended with an always-on venue-socket subscriber** (`07-oss-architecture-references.md` §5 Variant C, read 2026-12-05). The extension is mandatory: serverless functions cannot hold the Phoenix socket across invocations (`03-perps-infrastructure.md` A4 point 1), so a Vercel Daemon owns the outbound venue WebSocket and feeds Redis; Functions serve reads and relays.
+Shape: **Variant C, "queue-and-cursor risk and alerts plane", extended with an always-on venue-socket subscriber** (the OSS architecture references §5 Variant C, read 2026-12-05). The extension is mandatory: serverless functions cannot hold the Phoenix socket across invocations (the perps-infrastructure recon A4 point 1), so a Vercel Daemon owns the outbound venue WebSocket and feeds Redis; Functions serve reads and relays.
 
 **Module boundaries.** `program` (the Guardian Anchor program — enforcement, §6), `daemon` (venue subscriber, keeper, fork Pyth pusher), `ingest` (webhook/queue consumers → ledger), `domain` (the §5 math, shared with tests), `api` (the §8 contract), `relay` (SSE/WS over Redis Streams). The UI never writes chain state directly except by handing the owner's signature to a transaction the API builds.
 
@@ -45,7 +45,7 @@ flowchart TB
     PUSHER[Pyth pusher — fork only, stoppable on command]
   end
   subgraph Vercel["Vercel Functions (Fluid, iad1)"]
-    ING[Ingest: verify, normalize, enqueue event_id=(signature,ix)]
+    ING[Ingest: verify, normalize, enqueue event_id=(network,signature,kindOrdinal:kind)]
     Q[Queues consumer]
     API[Dashboard API: s-maxage 5-30s + SWR; as-of on every number]
     SSE[SSE relay over Redis Streams, cursor resume]
@@ -64,7 +64,7 @@ flowchart TB
 
 | # | Invariant | Enforced by |
 |---|---|---|
-| A-1 | Events are keyed `event_id = (signature, instruction index)`; a duplicate insert is a no-op, never a second row. | Ledger duplicate/gap injection test (§12.1) |
+| A-1 | Events are keyed `event_id = (network, signature, kind-disambiguated instruction ordinal)`; a duplicate insert is a no-op, never a second row. | Ledger duplicate/gap injection test (§12.1) |
 | A-2 | Cursors never pass unprocessed work; on restart work resumes from the cursor, and gap-fill replays from it. | Cursor-resume and replay tests (§12.1) |
 | A-3 | Webhooks and queues are at-least-once; every consumer dedupes on insert by natural key before any side effect. | Duplicate-injection test |
 | A-4 | Stored row slots never decrease per entity; a stale-slot write is rejected. | Slot-guard DB-trigger test (`07` §5 Variant C correctness invariants; templates indexer slot-guarded writes, MIT) |
@@ -95,7 +95,7 @@ All rows carry `created_at`, `updated_at` (UTC ISO-8601 in text, `timestamptz` i
 | Entity | Required fields |
 |---|---|
 | `policy` | `policy_pda`, `owner_wallet`, `delegate_state` (enum), `max_leverage`, `max_notional_per_market_bp`, `max_notional_total_bp`, `daily_loss_limit_usd`, `max_slippage_bp`, `auto_close_enabled` (bool, default false), `trip_state` (enum), `markets_allowlist[]`, `agents_allowlist[]`, `updated_slot` |
-| `event` (ledger) | `event_id` **UNIQUE** `= (signature, ix_index)`, `slot`, `kind` (enum), `payload_json`, `digest_sha256`, `received_at` |
+| `event` (ledger) | `event_id` **UNIQUE** `= (network, signature, kind-ordinal:kind)`, `slot`, `kind` (enum), `payload_json`, `digest_sha256`, `received_at` |
 | `refusal` | `signature`, `policy_pda`, `agent_key`, `reason` (typed enum §6), `details_json`, `slot`, `created_at` |
 | `snapshot` (day baseline candidates) | `policy_pda`, `equity_usd_cents`, `taken_at` (UTC), `slot`, `writer` (enum `order_path` \| `keeper` \| `owner`), `signature` |
 | `order_record` | `signature`, `policy_pda`, `agent_key`, `market`, `side`, `notional_usd_cents`, `risk_class` (enum), `outcome` (enum), `landed_slot` |
@@ -312,7 +312,7 @@ A gate failure before Day 7 is a re-target decision, not a workaround.
 
 ## 12. Test strategy [NORMATIVE CI gates]
 
-**12.1 Known-answer table** — every row is a CI gate; the S-9 negatives run on **LiteSVM with the real Phoenix binaries** (`phoenix-rise-litesvm-test`; fixture `default-localnet.json`; helpers `delegate_position_authority`, `add_pda_trader`, `try_setup_flight_builder`; binaries fetched from mainnet or local SBF, `11` §4.4 [P31]).
+**12.1 Known-answer table** — every row is a CI gate; the S-9 negatives run on **LiteSVM with the real Phoenix binaries** (`phoenix-rise-litesvm-test`; fixture `default-localnet.json`; helpers `delegate_position_authority`, `add_pda_trader`, `try_setup_flight_builder`; binaries fetched from mainnet or local SBF, write-path study §4.4 [P31] (archived privately)).
 
 | Test | Expected result |
 |---|---|
@@ -352,11 +352,11 @@ A gate failure before Day 7 is a re-target decision, not a workaround.
 | S-8 | **Fail closed** — any failed check refuses the order and emits a typed `Refusal` event; refusals are first-class product data the Owner sees |
 | S-9 | **Tests** — every invariant has a negative test on LiteSVM with the real Phoenix binaries (§12.1) |
 | S-10 | **Honest copy** — "stops adding risk after $X lost today", never "lose at most $X"; the what-if line computed from actual positions, labelled modelled; no illustrative numbers in product copy |
-| S-11 | **Day baseline integrity** — baseline = latest on-chain equity snapshot whose timestamp precedes UTC midnight; written by permissionless `snapshot_equity` (program before every order, keeper at least hourly); > 60 min old ⇒ `StaleBaseline` fail-closed on risk-increasing only; tests per §12.1 |
+| S-11 | **Day baseline integrity** — baseline = latest on-chain equity snapshot whose timestamp precedes UTC midnight; written by permissionless `snapshot_equity` (program on the order path after every rope check passes and before the venue CPI — refused orders write nothing; keeper at least hourly); > 60 min old ⇒ `StaleBaseline` fail-closed on risk-increasing only; tests per §12.1 |
 
 **Recorded G-7 venue finding (placeholder, measured on fork Day 1):** what Phoenix itself accepts under a stale oracle is **unknown** today — the perps program is closed source and the local `phoenix-v1` clone is the old spot DEX, not evidence (DESIGN §8; contract §7B). Day 1 measures it on the labelled fork and records the finding here and via `GET /api/venue-finding`. Until recorded, no venue-side stale-oracle behaviour is asserted anywhere in product, docs or UI; exits under a stale oracle are scoped to our program's permissionless surface, and if exits are refused venue-side too, the UI says so (S-10 honesty rule). Finding fields: `{oracleAgeSlots, venueAcceptedRiskIncrease: true|false|unknown, venueAcceptedReduceOnly: …, signature, slot, measuredAt}`.
 
-**Input security.** All API inputs Zod-validated at the boundary; WAF rate limits (IP+JA4) on `/api/*`; transaction builds are simulated (preflight) before being handed to a wallet; no client-supplied account list is trusted — accounts are derived from the policy. **In-product risk disclosures:** beta/unaudited status on screen and in About; daily-loss limit semantics stated as stops-new-risk; auto-close gaps disclosure; Phoenix geo-blocking of the US, Canada and the UK stated (`04-judges-and-winning-patterns.md` P89). **Secrets and privacy:** no custody of keys or funds; server-side data limited to policy state, refusals and snapshots needed to operate the rope; no third-party analytics on position data; RPC keys server-side only.
+**Input security.** All API inputs Zod-validated at the boundary; WAF rate limits (IP+JA4) on `/api/*`; transaction builds are simulated (preflight) before being handed to a wallet; no client-supplied account list is trusted — accounts are derived from the policy. **In-product risk disclosures:** beta/unaudited status on screen and in About; daily-loss limit semantics stated as stops-new-risk; auto-close gaps disclosure; Phoenix geo-blocking of the US, Canada and the UK stated (the hackathon rules recon P89). **Secrets and privacy:** no custody of keys or funds; server-side data limited to policy state, refusals and snapshots needed to operate the rope; no third-party analytics on position data; RPC keys server-side only.
 
 ## 14. Retention and operations
 
@@ -400,6 +400,6 @@ Ledger and refusals retained 30 d in Neon then rolled to monthly aggregates; sna
 |---|---|
 | Phoenix numeric REST/WS rate limits and per-connection subscription caps | [UNVERIFIED] — unpublished; adapter budgets are self-imposed (`11` §2.1 [P12]) |
 | Helius region serving iad1 callers; WS per-message credit consumption on Developer | [UNVERIFIED] — measure from a deployed function (05 §11) |
-| Flight mainnet builder-fee global cap | [UNVERIFIED] (LiteSVM default 100 bp; `11` §3) |
+| Flight mainnet builder-fee global cap | [UNVERIFIED] (LiteSVM default 100 bp; write-path study §3 (archived privately)) |
 | Upstash Redis Vercel-injected env-var names | [UNVERIFIED] (05 §11) |
 | The G-7 venue-side stale-oracle finding | **Placeholder by design** — measured on fork Day 1, then recorded in §13; never asserted |

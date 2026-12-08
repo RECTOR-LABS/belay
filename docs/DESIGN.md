@@ -2,7 +2,7 @@
 
 Status: design document, written 2026-12-05 for the Solana "Perps and Prediction Markets" hackathon (Solana Foundation main track). **Nothing in this document is approved for implementation.** The normative approach insert is contract §7B, "the Guardian", chosen by RECTOR on 2026-12-05 with a fork-floor demo and mainnet deploy as a stretch. Brand `belay`; production domain `belay.rectorspace.com`; repo `RECTOR-LABS/belay`.
 
-> **Mandatory judge path (frozen, from `12-judge-sim.md` §6.B).** 0:00–0:20 the Phoenix rule on screen: a position authority "cannot withdraw collateral from Phoenix". 0:20–0:50 the trader's wallet signs one transaction, `DelegateTrader`, setting the policy program's PDA as `position_authority`; the mandate reads 5× maximum leverage, one market, 2% daily loss, reduce-only trip, kill switch. 0:50–1:30 the agent asks for 10× — refused on-chain, program log shown, refusal recorded; asks for 3× — filled through Flight, two signatures. 1:30–2:10 the agent attempts a withdrawal — Phoenix rejects it (authority-only instruction); the owner flips the kill switch and the agent is refused; stated plainly that the owner's own wallet keeps full control. 2:10–2:40 agreement check: the policy's Hawkeye margin read equals the Phoenix API's margin for that account. 2:40–3:00 limits: Phoenix only; binds whoever signs through the guardian, not the owner's wallet; program beta, unaudited; test counts.
+> **Mandatory judge path (frozen at the internal judge simulation, 2026-12-05).** 0:00–0:20 the Phoenix rule on screen: a position authority "cannot withdraw collateral from Phoenix". 0:20–0:50 the trader's wallet signs one transaction, `DelegateTrader`, setting the policy program's PDA as `position_authority`; the mandate reads 5× maximum leverage, one market, 2% daily loss, reduce-only trip, kill switch. 0:50–1:30 the agent asks for 10× — refused on-chain, program log shown, refusal recorded; asks for 3× — filled through Flight, two signatures. 1:30–2:10 the agent attempts a withdrawal — Phoenix rejects it (authority-only instruction); the owner flips the kill switch and the agent is refused; stated plainly that the owner's own wallet keeps full control. 2:10–2:40 agreement check: the policy's Hawkeye margin read equals the Phoenix API's margin for that account. 2:40–3:00 limits: Phoenix only; binds whoever signs through the guardian, not the owner's wallet; program beta, unaudited; test counts.
 
 ## 1. Intent and target user
 
@@ -12,7 +12,7 @@ Status: design document, written 2026-12-05 for the Solana "Perps and Prediction
 
 **Secondary user.** The agent developer who wants to ship an autonomous trading agent with a demonstrable, on-chain risk mandate rather than a promise in a README.
 
-**Agent-scoped, never owner-binding.** The policy binds whoever signs **through** the guardian. Phoenix's `position_authority` can place and cancel orders and manage stops; it cannot `WithdrawFunds`, `DepositFunds` or re-delegate (`11-write-paths-and-hooks.md` §4.1, read 2026-12-05). The wallet `authority` "has full account control" (Phoenix docs, P37/P38) — the owner can always trade directly, and the owner's own wallet is never constrained by belay. This is the honest reading of the two seats, established live in `12-judge-sim.md` §3 (C5, read 2026-12-05); the custodial alternative is an anti-goal (§3).
+**Agent-scoped, never owner-binding.** The policy binds whoever signs **through** the guardian. Phoenix's `position_authority` can place and cancel orders and manage stops; it cannot `WithdrawFunds`, `DepositFunds` or re-delegate (Phoenix delegation model, verified against vendor documentation 2026-12-05). The wallet `authority` "has full account control" (Phoenix docs, P37/P38) — the owner can always trade directly, and the owner's own wallet is never constrained by belay. This is the honest reading of the two seats, established live against the venue's own docs (2026-12-05); the custodial alternative is an anti-goal (§3).
 
 ## 1A. Mandatory judge path — hard scope lock
 
@@ -20,7 +20,7 @@ The blockquote above is the frozen scope lock, byte-identical across all six doc
 
 ## 2. Differentiation from existing work
 
-The field is calibrated: **116 public perps-side builds** observed across READMEs, package manifests and live probes (`10-competitive-clusters.md` §4–§5, read 2026-12-05).
+The field is calibrated: **116 public perps-side builds** observed across READMEs, package manifests and live probes (the competitive cluster scan §4–§5, read 2026-12-05).
 
 | Cluster | Count | Share | belay's separation |
 |---|---|---|---|
@@ -34,23 +34,23 @@ The field is calibrated: **116 public perps-side builds** observed across README
 | Mobile-first app | 3 | 3% | Not belay's product. |
 | Copy trading | 0 | 0% | Copy-trading services are belay users. |
 
-White space belay occupies, each line absent from the field (`10-competitive-clusters.md` §9, read 2026-12-05): enforcement that follows a trader's **existing** account (no observed mandate build touches an account its own program did not create; none is on mainnet); a mandate on a program PDA as `position_authority` with **zero custody**; refusals as first-class product data (typed, on-chain, shown to the owner); venue tripwire (no new risk while the venue's oracle is stale or diverged); production durability with stated budgets and a health signal that tells the trader when protection is degraded.
+White space belay occupies, each line absent from the field (competitive cluster scan, 2026-12-05): enforcement that follows a trader's **existing** account (no observed mandate build touches an account its own program did not create; none is on mainnet); a mandate on a program PDA as `position_authority` with **zero custody**; refusals as first-class product data (typed, on-chain, shown to the owner); venue tripwire (no new risk while the venue's oracle is stale or diverged); production durability with stated budgets and a health signal that tells the trader when protection is degraded.
 
-Against `tilt` specifically (`12-judge-sim.md` §3 C1): `tilt` is a strong, complete entry — 178 claimed tests, on-chain stops, Flight, a demo network — but its user binds himself on a `guard`-PDA-owned trader account, i.e. the program owns the account. belay's lane is the agent owner delegating only `position_authority` on an account the owner keeps. The lanes do not collide; MOAT scores 6 versus `tilt`'s lane at 3 (`12-judge-sim.md` §7.3, read 2026-12-05).
+Against `tilt` specifically (the internal judge simulation §3 C1): `tilt` is a strong, complete entry — 178 claimed tests, on-chain stops, Flight, a demo network — but its user binds himself on a `guard`-PDA-owned trader account, i.e. the program owns the account. belay's lane is the agent owner delegating only `position_authority` on an account the owner keeps. The lanes do not collide; the non-custodial mandate seat is unoccupied in the field (internal judge simulation, 2026-12-05).
 
 ## 3. Goals, non-goals and anti-goals
 
 | Goals | Non-goals | Anti-goals |
 |---|---|---|
 | On-chain, pre-sign enforcement of the rope for every allowlisted signer through the guardian | Binding the owner's own wallet (it keeps full control — never claimed otherwise) | Custody in any form (program as trader `authority`, program-owned collateral) |
-| One-transaction delegation and one-transaction revocation | Enforcement on Jupiter Perps (no delegation; awareness only, roadmap) | The dishonest claim: "hard limits" pitched as binding the owner (judge-sim loss condition G1/C5) |
+| One-transaction delegation and one-transaction revocation | Enforcement on Jupiter Perps (no delegation; awareness only, roadmap) | The dishonest claim: "hard limits" pitched as binding the owner (the field's known loss condition, internal judge simulation 2026-12-05) |
 | Typed, on-chain refusals the owner can read | Any venue beyond Phoenix in the hackathon slice (Pacifica, GM Trade: roadmap only; Drift, Adrena, Flash, Velocity: never listed as live) | A binding mandate on a program-owned account — that is `tilt`'s custodial lane and trips the unaudited-authority gate G4 |
 | Venue tripwire flipping the policy to reduce-only on oracle staleness or divergence | Venue grades, dashboards, heatmaps, leaderboards, funding analytics | Claiming "lose at most $X" or "cannot lose more than"; claiming mainnet while running the fork |
 | Kill switch and permissionless reduce-only surface that work without our keeper | Mainnet deploy inside the window (stretch only, if the CPI path proves early) | Any invented risk score without a published formula |
 
 ## 4. Strict hackathon eligibility and submission constraints
 
-Each rule quoted from the live page ([hackathons.solana.com/hackathons/perps-and-prediction-markets](https://hackathons.solana.com/hackathons/perps-and-prediction-markets), scraped 2026-12-05, per `04-judges-and-winning-patterns.md` §1):
+Each rule quoted from the live page ([hackathons.solana.com/hackathons/perps-and-prediction-markets](https://hackathons.solana.com/hackathons/perps-and-prediction-markets), scraped 2026-12-05, per the hackathon rules recon §1):
 
 | Constraint | Quote | Source |
 |---|---|---|
@@ -71,30 +71,18 @@ belays wedge: **Infrastructure — risk dashboards, hardened into enforcement**;
 
 ## 5. Core mechanism and alternatives considered
 
-**Core mechanism.** The owner signs one `DelegateTrader` transaction setting belay's policy PDA as `position_authority` on an existing Phoenix trader account. Every order an allowlisted agent submits goes through belay's program as a CPI into `phoenix-rise` (typed contexts; `11-write-paths-and-hooks.md` §4.3, read 2026-12-05 — `phoenix-rise` 0.17.0, facade `features = ["cpi"]`). Before the CPI the program checks the rope (§8); after the CPI it decodes return data with the SDK decoder and verifies the return-data program id equals Hawkeye `RiSeVw3ZjNfsaXPRb4mgaqYaEEt41pNNJoDvVh7pgQj` (P26). Flight builder codes route fills and accrue the builder fee to the policy program (G-3). The mandate, allowlist, limits and trips live in the policy account; every change is Owner-signed and emits before/after events (S-6).
+**Core mechanism.** The owner signs one `DelegateTrader` transaction setting belay's policy PDA as `position_authority` on an existing Phoenix trader account. Every order an allowlisted agent submits goes through belay's program as a CPI into `phoenix-rise` (typed contexts; Phoenix delegation + CPI detail verified against vendor source 2026-12-05 — `phoenix-rise` 0.17.0, facade `features = ["cpi"]`). Before the CPI the program checks the rope (§8); after the CPI it decodes return data with the SDK decoder and verifies the return-data program id equals Hawkeye `RiSeVw3ZjNfsaXPRb4mgaqYaEEt41pNNJoDvVh7pgQj` (P26). Flight builder codes route fills and accrue the builder fee to the policy program (G-3). The mandate, allowlist, limits and trips live in the policy account; every change is Owner-signed and emits before/after events (S-6).
 
-**Alternatives considered** — the judge simulation (`12-judge-sim.md` §7.2–§7.6, read 2026-12-05) scored each approach per criterion against the three named judges (0–10 per criterion; USER, DEMO, SOL, EXEC, PULL, MOAT, LIFE):
+**Alternatives considered** — an internal judge simulation (2026-12-05) scored each approach against three simulated judges; the composite scores are internal strategy record and are not reproduced here. The verdicts of record:
 
-| Approach | Phoenix | Solflare | Foundation | Total /30 | Verdict |
-|---|---|---|---|---|---|
-| A-cut, the Rescue (7A) | 6.55 | 7.20 | 6.95 | **20.70** | Highest r1 score: mainnet-provable in 87 h, sharpest pain, weakest product thesis. |
-| **B-α, the Guardian, agent-scoped (chosen)** | **6.85** | 5.05 | 6.15 | **18.05** | Best product thesis; highest Phoenix ceiling of all candidates; MOAT 6 vs `tilt`'s 3. Weakest EXEC (4) against the clock — the fork floor exists to fix exactly this. |
-| B-β, binding mandate on a program-owned account | 6.10 | 4.75 → **4.00** (gate G4 fires on Solflare only) | 5.70 | **15.80** | Refused: unaudited program as authority over real collateral; `tilt` owns the lane and is ahead. "Do not enter this variant." |
-| D, B-α + Sentinel surfaces | 6.80 | 5.65 | 6.35 | **18.80** | Not a third product; collapses into B-α plus one surface. |
+| Approach | Verdict |
+|---|---|
+| A-cut, the Rescue (7A) | Mainnet-provable inside the clock, sharpest pain, weakest product thesis. Not chosen. |
+| **B-α, the Guardian, agent-scoped (chosen)** | Best product thesis; highest Phoenix ceiling of all candidates; the only non-custodial mandate lane in the field. Weakest execution position against the clock — the fork floor exists to fix exactly this. |
+| B-β, binding mandate on a program-owned account | Refused: unaudited program as authority over real collateral; `tilt` owns the lane and is ahead. "Do not enter this variant." |
+| D, B-α + Sentinel surfaces | Not a third product; collapses into B-α plus one surface. |
 
-**Why RECTOR's choice won.** The table above carries per-judge composites; the per-criterion scores (USER · DEMO · SOL · EXEC · PULL · MOAT · LIFE, per judge P/S/F, r1, `12-judge-sim.md` §7.2–§7.3) are:
-
-| Criterion | A-cut, the Rescue | B-α, the Guardian (chosen) | B-β, binding mandate |
-|---|---|---|---|
-| USER | 8 / 8 / 8 | 6 / 5 / 6 | 7 / 7 / 7 |
-| DEMO | 8 / 8 / 8 | 6 / 5 / 5 | 4 / 3 / 4 |
-| SOL | 6 / 6 / 6 | 9 / 7 / 9 | 9 / 7 / 9 |
-| EXEC | 7 / 7 / 7 | 4 / 4 / 4 | 3 / 3 / 3 |
-| PULL | 6 / 8 / 7 | 9 / 5 / 7 | 8 / 4 / 7 |
-| MOAT | 4 / 5 / 4 | 6 / 5 / 6 | 3 / 4 / 3 |
-| LIFE | 6 / 7 / 7 | 7 / 5 / 7 | 7 / 5 / 7 |
-
-The fork floor and the day-one gates exist to move B-α's EXEC (4) up without touching its MOAT (6, the only non-custodial mandate lane in the field); B-β is refused outright on gate G4, and A-cut wins the Tuesday clock but loses the January product. The judge-sim's switch condition names the path forward: B-α overtakes A-cut once the CPI path proves early. RECTOR chose the Guardian with three structural moves that convert its weakness (EXEC 4) into managed risk: **(1) fork floor** — the demo runs on a labelled mainnet fork of Phoenix's production programs, so no mainnet CPI gamble sits on the demo's critical path; **(2) mainnet stretch** — mainnet deploy happens only if the CPI path proves early in the window, upgrading the claim live; **(3) day-one fallback wedge** — §7A, the Rescue, is retained as the fallback demo if delegation itself proves late. The judge-sim's stated judgement holds: "B is the product I would rather own in January; A-cut is the submission I would rather defend on Tuesday." RECTOR chose to defend a fork-labelled B and keep A in the holster.
+**Why RECTOR's choice won.** B-α is the only candidate whose mandate lane nobody else occupies — the agent owner delegates `position_authority` on an account the owner keeps, with no custody anywhere; B-β is refused outright on the unaudited-authority gate, and A-cut wins the Tuesday clock but loses the January product. The simulation's switch condition names the path forward: B-α overtakes A-cut once the CPI path proves early. RECTOR chose the Guardian with three structural moves that convert its clock weakness into managed risk: **(1) fork floor** — the demo runs on a labelled mainnet fork of Phoenix's production programs, so no mainnet CPI gamble sits on the demo's critical path; **(2) mainnet stretch** — mainnet deploy happens only if the CPI path proves early in the window, upgrading the claim live; **(3) day-one fallback wedge** — §7A, the Rescue, is retained as the fallback demo if delegation itself proves late. The simulation's stated judgement holds: "B is the product I would rather own in January; A-cut is the submission I would rather defend on Tuesday." RECTOR chose to defend a fork-labelled B and keep A in the holster.
 
 ## 6. End-to-end user flow
 
@@ -167,7 +155,7 @@ Assumptions published with any modelled number: margin read source (`hawkeye::Vi
 
 ## 9. Verified venue endpoint-to-feature map
 
-All verified live 2026-12-05; citations `11-write-paths-and-hooks.md` §2.1, §4, §5; `03-perps-infrastructure.md` freshness matrix (P/J/E references as in recon).
+All verified live 2026-12-05; citations the Phoenix write-path study §2.1, §4, §5; the perps-infrastructure recon freshness matrix (P/J/E references as in recon).
 
 | Endpoint / primitive | What it returns or does | belay feature it carries |
 |---|---|---|
@@ -192,7 +180,7 @@ The integration is protocol state, not a wallet badge: belay's program is a **de
 
 ## 11. Architecture and operational controls
 
-**Shape: Variant C, "queue-and-cursor risk and alerts plane", extended with an always-on venue-socket subscriber** (`07-oss-architecture-references.md` §5 Variant C; the extension is required because serverless functions cannot hold the Phoenix socket across invocations — `03-perps-infrastructure.md` A4, read 2026-12-05). Provider contracts per `05-vercel-platform-map.md` §9 (read 2026-12-05): Next.js on Vercel Functions, Fluid, region `iad1`, `maxDuration` 800 s on streaming routes; **Neon Launch** (aws-us-east-1) as system of record with an append-only event ledger keyed `(signature, ix index)`; **Upstash Redis** (iad1) for cache, pub/sub, dedupe locks, price snapshots (eviction off for state-bearing keys); **Vercel Queues** for on-platform fan-out, **QStash** if a DLQ becomes required; **Vercel Daemon** (≥2 instances, iad1) hosting the always-on venue-socket subscriber, the tripwire keeper and the hourly `snapshot_equity`; **Helius Developer** as the one deliberate external service (webhooks, enhanced WebSocket); SSE relay from Redis Streams with cursor resume, client reconnect ≤ every 800 s.
+**Shape: Variant C, "queue-and-cursor risk and alerts plane", extended with an always-on venue-socket subscriber** (the OSS architecture references §5 Variant C; the extension is required because serverless functions cannot hold the Phoenix socket across invocations — the perps-infrastructure recon A4, read 2026-12-05). Provider contracts per the provider platform map §9 (read 2026-12-05): Next.js on Vercel Functions, Fluid, region `iad1`, `maxDuration` 800 s on streaming routes; **Neon Launch** (aws-us-east-1) as system of record with an append-only event ledger keyed `(network, signature, kind-disambiguated instruction ordinal)`; **Upstash Redis** (iad1) for cache, pub/sub, dedupe locks, price snapshots (eviction off for state-bearing keys); **Vercel Queues** for on-platform fan-out, **QStash** if a DLQ becomes required; **Vercel Daemon** (≥2 instances, iad1) hosting the always-on venue-socket subscriber, the tripwire keeper and the hourly `snapshot_equity`; **Helius Developer** as the one deliberate external service (webhooks, enhanced WebSocket); SSE relay from Redis Streams with cursor resume, client reconnect ≤ every 800 s.
 
 ```mermaid
 flowchart TB
@@ -242,7 +230,7 @@ Independent comparison: every on-chain number shown in the demo is cross-checked
 
 **Security invariants (S-1…S-11, normative for SPEC-BE §13 and the program spec):** S-1 caller authentication — risk-increasing instructions require the Owner or an allowlisted Agent, else typed `UnauthorizedAgent`, no state change. S-2 permissionless surface — only `reduce_only_close`, `cancel_all`, conditional `trip`, conditional `trip_close`; Owner-only policy transitions. S-3 order bounds checked before the CPI (allowlist, caps, slippage band, post-fill leverage, daily-loss check). S-4 CPI response authentication — decoder + Hawkeye return-data program id; mismatch is `BadReturnData`, order treated as not placed, state re-read from the trader account. S-5 account checks — pinned program id, authority ownership, allowlisted market accounts, `position_authority` equals the policy PDA (else `NotDelegated`). S-6 Owner-only transitions with before/after events. S-7 upgrade authority — multisig or immutable for the deployed build; id, authority and deploy slot published in the UI. S-8 fail closed — every failed check refuses with a typed reason; refusals are product data. S-9 every invariant has a negative LiteSVM test. S-10 honest copy — "stops adding risk after $X lost today", never "lose at most $X"; what-if computed from actual positions, labelled modelled, no illustrative numbers. S-11 day-baseline integrity per §8, including the 60-minute `StaleBaseline` fail-closed rule and its test table.
 
-**Financial risk, stated plainly.** A daily-loss limit stops new risk; open positions can keep losing. A real cap exists only through the explicit auto-close toggle, and even then gaps, halted markets and oracle bands can land the close beyond the limit — the UI says so. The program is beta and unaudited; this is stated on screen and in the About. The owner's own wallet is never bound and revokes in one transaction. Geo risk: Phoenix blocks the US, Canada and the UK (`04-judges-and-winning-patterns.md`, P89).
+**Financial risk, stated plainly.** A daily-loss limit stops new risk; open positions can keep losing. A real cap exists only through the explicit auto-close toggle, and even then gaps, halted markets and oracle bands can land the close beyond the limit — the UI says so. The program is beta and unaudited; this is stated on screen and in the About. The owner's own wallet is never bound and revokes in one transaction. Geo risk: Phoenix blocks the US, Canada and the UK (the hackathon rules recon, P89).
 
 **Privacy.** No custody of keys or funds; agent keys are Owner-recorded allowlist entries, revocable at any time; server-side data is the policy state, refusals and snapshots needed to operate the rope; no third-party analytics on position data; RPC keys and any credentials server-side only.
 
@@ -291,7 +279,7 @@ Deadline: 2026-12-08 21:00 UTC (4:00 pm ET). Order is risk-front-loaded; each st
 
 **Resolved at the approval gate (RECTOR, 2026-12-05):** the D-table defaults below and the UI/FE decisions were confirmed unchanged; kill authority Owner-only; tripwire on-chain at order time; fork hosted lab-run behind a tunnel; agent auth typed signed order-intent; the program spec becomes the seventh document `PROGRAM-SPEC.md`. See DESIGN-ADR ADR-11's resolution note.
 
-**Builder-settled** (settled here; a sensible builder proceeds without asking): SDK pins — `@ellipsis-labs/rise` 0.13.0 (TypeScript SDK) and `phoenix-rise` 0.17.0 (Rust CPI crate, facade `features = ["cpi"]`; both released 2026-12-04, `04` L106 and `11` [P27]) — these are two artefacts, not a contradiction, per `11-write-paths-and-hooks.md` §4.3; LiteSVM fixture layout; tolerance value for G-5 within the published band; Redis key naming; SSE reconnect interval (≤ 800 s); the 60-minute StaleBaseline threshold (from S-11); event-ledger keying `(signature, ix index)`; fork RPC routing mechanics.
+**Builder-settled** (settled here; a sensible builder proceeds without asking): SDK pins — `@ellipsis-labs/rise` 0.13.0 (TypeScript SDK) and `phoenix-rise` 0.17.0 (Rust CPI crate, facade `features = ["cpi"]`; both released 2026-12-04, rules recon L106; write-path study [P27]) — these are two artefacts, not a contradiction, per the Phoenix write-path study §4.3; LiteSVM fixture layout; tolerance value for G-5 within the published band; Redis key naming; SSE reconnect interval (≤ 800 s); the 60-minute StaleBaseline threshold (from S-11); event-ledger keying `(network, signature, kind-disambiguated instruction ordinal)`; fork RPC routing mechanics.
 
 **Open RECTOR decisions** (pre-loaded in contract §7B; each with a recommended default — none resolved silently):
 
@@ -308,15 +296,15 @@ Deadline: 2026-12-08 21:00 UTC (4:00 pm ET). Order is risk-front-loaded; each st
 | Source | Used for | Read date |
 |---|---|---|
 | `artifacts/docs-contract.md` §7B (normative insert), §5, §6, §8 | Scope, invariants, glossary, writer rules | 2026-12-05 |
-| `artifacts/recon/12-judge-sim.md` §3 (C1, C5), §6.B, §7.2–7.6, §8 | Alternatives scores, loss conditions, demo path, risks | 2026-12-05 |
-| `artifacts/recon/11-write-paths-and-hooks.md` §2.1, §4, §5 | Phoenix delegation, CPI detail, endpoints, LiteSVM | 2026-12-05 |
-| `artifacts/recon/10-competitive-clusters.md` §4, §5, §9 | 116-build field, clusters, white space | 2026-12-05 |
-| `artifacts/recon/04-judges-and-winning-patterns.md` §1, §5, §7(c) | Live hackathon rules and quotes, checklist, judge hooks | 2026-12-05 |
-| `artifacts/recon/03-perps-infrastructure.md` freshness matrix | Phoenix stream freshness, mark/oracle, serverless socket constraint | 2026-12-05 |
-| `artifacts/recon/07-oss-architecture-references.md` §5 Variant C | Architecture shape, durability invariants | 2026-12-05 |
-| `artifacts/recon/05-vercel-platform-map.md` §9, §10 | Provider contracts, budgets, gotchas | 2026-12-05 |
-| `artifacts/recon/08-house-docs-convention.md` §8.0 form (A) | This document's skeleton | 2026-12-05 |
-| hackathons.solana.com hackathon + how-it-works pages (via 04) | Quoted constraints | 2026-12-05 |
+| Internal judge simulation (archived privately) — alternatives scoring, loss conditions, demo path, risks | Alternatives scores, loss conditions, demo path, risks | 2026-12-05 |
+| Phoenix delegation + CPI write-path study (archived privately) — seats, endpoints, SDK pins, LiteSVM | Phoenix delegation, CPI detail, endpoints, LiteSVM | 2026-12-05 |
+| Competitive cluster scan (archived privately) — 116-build field, clusters, white space | 116-build field, clusters, white space | 2026-12-05 |
+| Hackathon rules and judge-material recon (archived privately) — live rules, checklist, judge hooks | Live hackathon rules and quotes, checklist, judge hooks | 2026-12-05 |
+| Perps infrastructure recon (archived privately) — freshness matrix | Phoenix stream freshness, mark/oracle, serverless socket constraint | 2026-12-05 |
+| OSS architecture references (archived privately) — Variant C | Architecture shape, durability invariants | 2026-12-05 |
+| Provider platform map (archived privately) — provider contracts, budgets | Provider contracts, budgets, gotchas | 2026-12-05 |
+| House docs convention (archived privately) — §8.0 form (A) | This document's skeleton | 2026-12-05 |
+| hackathons.solana.com hackathon + how-it-works pages (via the rules recon) | Quoted constraints | 2026-12-05 |
 
 ## 18A. Unverified until Day-1 or RECTOR confirmation `[UNVERIFIED] register`
 

@@ -2,18 +2,18 @@
 
 **Status:** design of record pending RECTOR approval; no implementation authorized by this document alone
 **Version:** 1.0 · **Date:** 2026-12-05 · **Track:** Solana "Perps and Prediction Markets" hackathon, main track
-**Design of record:** `docs/DESIGN.md` (evidence date 2026-12-05) · **Normative sources:** `docs-contract.md` §7B; `artifacts/recon/06-oss-design-references.md` + `06-design/` extractions; `artifacts/recon/12-judge-sim.md` §6.B (all read 2026-12-05)
+**Design of record:** `docs/DESIGN.md` (evidence date 2026-12-05) · **Normative sources:** `docs-contract.md` §7B; OSS design references + design extractions (archived privately); the internal judge simulation §6.B (all verified 2026-12-05, primary sources archived privately)
 **Companion docs:** DESIGN · PRD · SPEC-BE · SPEC-FE · DESIGN-ADR
 
 **Scope line.** This document owns design language, the anti-slop rules, brand assets, information architecture, user flows, the screen inventory, the honesty object, attribution and disclaimers, accessibility and the copy deck. `SPEC-FE.md` owns implementation (routes reproduced from §2 exactly, components, state machine, data fetch); `SPEC-BE.md` owns every endpoint and every enum's values — this document references those enums by name and never invents a value. The Option-2 UX journey shown to RECTOR on 2026-12-05 (handoff `-c`, "Option 2 UX flow as shown") is design input with feedback pending: journey shape, the Before-you-arm and Armed wireframes, the three owner controls and alerts deep-linking are proposals adopted as the working default, marked where they appear.
 
-> **Mandatory judge path (frozen, from `12-judge-sim.md` §6.B).** 0:00–0:20 the Phoenix rule on screen: a position authority "cannot withdraw collateral from Phoenix". 0:20–0:50 the trader's wallet signs one transaction, `DelegateTrader`, setting the policy program's PDA as `position_authority`; the mandate reads 5× maximum leverage, one market, 2% daily loss, reduce-only trip, kill switch. 0:50–1:30 the agent asks for 10× — refused on-chain, program log shown, refusal recorded; asks for 3× — filled through Flight, two signatures. 1:30–2:10 the agent attempts a withdrawal — Phoenix rejects it (authority-only instruction); the owner flips the kill switch and the agent is refused; stated plainly that the owner's own wallet keeps full control. 2:10–2:40 agreement check: the policy's Hawkeye margin read equals the Phoenix API's margin for that account. 2:40–3:00 limits: Phoenix only; binds whoever signs through the guardian, not the owner's wallet; program beta, unaudited; test counts.
+> **Mandatory judge path (frozen at the internal judge simulation, 2026-12-05).** 0:00–0:20 the Phoenix rule on screen: a position authority "cannot withdraw collateral from Phoenix". 0:20–0:50 the trader's wallet signs one transaction, `DelegateTrader`, setting the policy program's PDA as `position_authority`; the mandate reads 5× maximum leverage, one market, 2% daily loss, reduce-only trip, kill switch. 0:50–1:30 the agent asks for 10× — refused on-chain, program log shown, refusal recorded; asks for 3× — filled through Flight, two signatures. 1:30–2:10 the agent attempts a withdrawal — Phoenix rejects it (authority-only instruction); the owner flips the kill switch and the agent is refused; stated plainly that the owner's own wallet keeps full control. 2:10–2:40 agreement check: the policy's Hawkeye margin read equals the Phoenix API's margin for that account. 2:40–3:00 limits: Phoenix only; binds whoever signs through the guardian, not the owner's wallet; program beta, unaudited; test counts.
 
 The blockquote is the frozen scope lock, byte-identical across all six documents. Every screen serves it or an explicitly classified production-hardening item; no screen widens or re-words it.
 
 ## 1. Design principles
 
-1. **The object is an instrument, not a dashboard.** A judge patterns thirty seconds against "paste a wallet, see your liquidation price" — 33 of 116 field builds are that dashboard (`10-competitive-clusters.md` §4–§5, read 2026-12-05). The first screen shows the seats, not a number: the Phoenix rule quoted, the owner's wallet on one side, belay's PDA holding `position_authority` on the other, one rope sentence — before any liquidation-price widget could appear (PRD §3.3). One rope, one live screen, refusals as first-class rows; no market list, order book or chart grid anywhere.
+1. **The object is an instrument, not a dashboard.** A judge patterns thirty seconds against "paste a wallet, see your liquidation price" — 33 of 116 field builds are that dashboard (the competitive cluster scan §4–§5, read 2026-12-05). The first screen shows the seats, not a number: the Phoenix rule quoted, the owner's wallet on one side, belay's PDA holding `position_authority` on the other, one rope sentence — before any liquidation-price widget could appear (PRD §3.3). One rope, one live screen, refusals as first-class rows; no market list, order book or chart grid anywhere.
 2. **One number, one action, per decision.** Each screen answers one question and offers one primary action: what can my agent do (setup), what am I agreeing to (Before you arm), is the rope holding (Armed), what did it refuse and why (Activity). Everything else folds.
 3. **Honesty is a layout constraint, not a footnote.** Live and modelled numbers never share a style; venue-reported and computed values carry source chips; every number carries its as-of; the limit reads "stops adding risk after $X lost today", never "lose at most $X" (S-10). Refusals get the same typographic care as fills.
 4. **Durable feels calm.** Status always visible (stream health, as-of, fork label); reloads restore the same screen; stale data is labelled, never cached as live; layout never shifts when numbers update (tabular numerals in reserved boxes).
@@ -87,7 +87,7 @@ The 14 rules from `06-oss-design-references.md` (read 2026-12-05) are binding. A
 | 4 | `/setup/rope` | Setup step 1 — leverage cap + market allowlist | Wallet with trader account | `?step=1` |
 | 5 | `/setup/limits` | Setup step 2 — daily loss, auto-close toggle, slippage cap, agent keys | Same | `?step=2` |
 | 6 | `/setup/confirm` | **Before you arm** (signature moment) | Same | `?step=3` |
-| 7 | `/armed` | Armed — the one live screen | Delegated account | `?event=<id>` highlights an event |
+| 7 | `/armed` | Armed — the one live screen | Delegated account | `?event=<id>` highlights an event (canonical; §11 aligned) |
 | 8 | `/activity` | Activity log — refusals first-class | Owner | `?filter=refusals\|fills\|policy` |
 | 9 | `/activity/[id]` | Event detail — typed reason, program log, signature | Owner | — |
 | 10 | `/agents` | Agent allowlist — add / revoke | Owner | — |
@@ -121,7 +121,7 @@ flowchart TD
 
 **C. Replay.** `/replay` renders a recorded demo run beat by beat: on-screen state, program-log excerpt, signature, slot — the "verify it yourself" path DESIGN §14 commits to. Fork-labelled throughout; replay presents recorded evidence, never writes state, never re-simulates (live ≠ replay, §6).
 
-**D. Non-demo-only (production path).** After approval and a mainnet deploy the same routes serve a real owner: fork chip absent, real signatures, alerts delivered to Discord/Telegram deep-linking `/activity/[id]?highlight=1`. In the slice, channel fan-out is re-tiered to Phase 1 (PRD hardening table) — the in-slice alert surface is the activity log and its deep-linkable rows; alert copy and deep-link format are fixed now (§11) so Phase 1 changes nothing user-facing except delivery.
+**D. Non-demo-only (production path).** After approval and a mainnet deploy the same routes serve a real owner: fork chip absent, real signatures, alerts delivered to Discord/Telegram deep-linking `/activity/[id]?event=<id>`. In the slice, channel fan-out is re-tiered to Phase 1 (PRD hardening table) — the in-slice alert surface is the activity log and its deep-linkable rows; alert copy and deep-link format are fixed now (§11, deep link `/activity/[id]?event=<id>`) so Phase 1 changes nothing user-facing except delivery.
 
 ## 4. Screen inventory
 
@@ -176,7 +176,7 @@ flowchart TD
 |---|---|---|
 | Beta chip | `Beta · unaudited` | Top bar, every route; not dismissible |
 | Beta statement | "belay is a beta program. It has not been audited. Use funds you can afford to lose." | Landing; `/setup/confirm` footer |
-| Geoblock notice | "Phoenix blocks the US, Canada and the UK." (fact dated 2026-12-05, `04-judges-and-winning-patterns.md`; re-verified before submission day) | Landing footer; `/connect` |
+| Geoblock notice | "Phoenix blocks the US, Canada and the UK." (fact dated 2026-12-05, the hackathon rules recon; re-verified before submission day) | Landing footer; `/connect` |
 | Fork chip | `Fork · mainnet-fork data` (amber) | Top bar + as-of stamps whenever fork routing is on (G-7) |
 | Venue attribution | "Built on Phoenix by Ellipsis Labs. Rise SDK (MIT). Market data: Phoenix public API." | Global footer |
 | Library attribution | "UI: shadcn/ui · Radix · Tailwind CSS. Charts: lightweight-charts." | Global footer |
@@ -273,7 +273,7 @@ One easing `cubic-bezier(0.2, 0, 0, 1)`; transform/opacity only; every animation
 | Preview banner (flow B) | "Preview only — read-only. Nothing is delegated and nothing is signed." |
 | Fork label | "Fork · mainnet-fork data" on every number's context while the fork serves the read path |
 
-Alert format (Phase 1 delivery, fixed now): subject "belay — {plain words}", body the matching row line, deep link `/activity/[id]?highlight=1`.
+Alert format (Phase 1 delivery, fixed now): subject "belay — {plain words}", body the matching row line, deep link `/activity/[id]?event=<id>` (canonical scheme; the earlier `?highlight=1` pin is superseded — `?event=<id>` is what ships).
 
 ## 12. Open RECTOR decisions
 
@@ -293,9 +293,9 @@ Carried decisions (PRD §12) with UI consequences; UI-specific ones below. None 
 | Source | Used for | Read date |
 |---|---|---|
 | `artifacts/docs-contract.md` §3.3, §4, §6, §7B, §8 | Skeleton, glossary, design base, S-10 copy rules | 2026-12-05 |
-| `artifacts/recon/06-oss-design-references.md` + `06-design/{percolator-launch,harness-trade,drift-ui-template}.md` + `screens/` | Design language, tokens, anti-slop rules, state patterns, licenses | 2026-12-05 |
-| `artifacts/recon/12-judge-sim.md` §6.B | Frozen judge path, loss conditions, storyboard spine | 2026-12-05 |
-| `artifacts/recon/08-house-docs-convention.md` §8.2, §10 | Skeleton, reference-table convention | 2026-12-05 |
+| OSS design references + design extractions (archived privately) | Design language, tokens, anti-slop rules, state patterns, licenses | 2026-12-05 |
+| Internal judge simulation §6.B (archived privately) | Frozen judge path, loss conditions, storyboard spine | 2026-12-05 |
+| House docs convention §8.2, §10 (archived privately) | Skeleton, reference-table convention | 2026-12-05 |
 | `docs/DESIGN.md` §7–§9, §13, §15 | FR IDs, domain model, honesty copy, storyboard | 2026-12-05 |
 | `docs/PRD.md` §3, §7, §12 | Pattern-match calibration, hardening tiers, open decisions | 2026-12-05 |
 | Handoff `session-handoff-2026-12-05-c.md`, "Option 2 UX flow as shown" | Journey, wireframes, owner controls, alerts deep-linking (proposal input) | 2026-12-05 |
