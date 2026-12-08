@@ -3,8 +3,9 @@
 // Thin adapter over services/txapi.ts.
 import { createTxApi, prodDeps } from "../../../services/txapi.ts";
 
-const api = createTxApi(prodDeps());
+let api: ReturnType<typeof createTxApi> | undefined;
+const getApi = (): ReturnType<typeof createTxApi> => (api ??= createTxApi(prodDeps()));
 
 export async function POST(request: Request): Promise<Response> {
-  return api.rescue(await request.json().catch(() => null));
+  return getApi().rescue(await request.json().catch(() => null));
 }

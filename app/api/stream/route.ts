@@ -10,11 +10,12 @@ import { createRelay, prodDeps } from "../../../services/relay.ts";
 // Every streaming route sets the 800 s cap (§1; vercel.json pins it too).
 export const maxDuration = 800;
 
-const relay = createRelay(prodDeps());
+let relay: ReturnType<typeof createRelay> | undefined;
+const getRelay = (): ReturnType<typeof createRelay> => (relay ??= createRelay(prodDeps()));
 
 export async function GET(request: Request): Promise<Response> {
   const policy = new URL(request.url).searchParams.get("policy") ?? "";
-  return relay.stream(policy, request.headers.get("last-event-id"), {
+  return getRelay().stream(policy, request.headers.get("last-event-id"), {
     signal: request.signal,
   });
 }

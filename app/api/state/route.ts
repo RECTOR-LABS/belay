@@ -5,9 +5,10 @@
 // singleton + DB-backed equity feed).
 import { createReadModel, prodDeps } from "../../../services/readmodel.ts";
 
-const readModel = createReadModel(prodDeps());
+let readModel: ReturnType<typeof createReadModel> | undefined;
+const getReadModel = (): ReturnType<typeof createReadModel> => (readModel ??= createReadModel(prodDeps()));
 
 export async function GET(request: Request): Promise<Response> {
   const policy = new URL(request.url).searchParams.get("policy") ?? "";
-  return readModel.state(policy);
+  return getReadModel().state(policy);
 }

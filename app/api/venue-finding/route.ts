@@ -6,14 +6,15 @@
 // fails closed, missing/wrong token 401, malformed measurement 400.
 import { createVenueFindingApi, prodDeps } from "../../../services/venue-finding.ts";
 
-const api = createVenueFindingApi(prodDeps());
+let api: ReturnType<typeof createVenueFindingApi> | undefined;
+const getApi = (): ReturnType<typeof createVenueFindingApi> => (api ??= createVenueFindingApi(prodDeps()));
 
 export async function GET(): Promise<Response> {
-  return api.get();
+  return getApi().get();
 }
 
 export async function POST(request: Request): Promise<Response> {
-  return api.ingest(
+  return getApi().ingest(
     await request.json().catch(() => null),
     request.headers.get("x-belay-ingest-token"),
   );
