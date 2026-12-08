@@ -1,8 +1,8 @@
 {
   "gate": "G-4",
   "pass": true,
-  "signature": "3rsf14XaAqJThC6LUBsZFbNrY1AKr8qMoTqKzufhfv2Gwz1Ps9vAsquWTz4BHFmNBsCicb73WhGgTxJ2To1aevw6",
-  "slot": 47365,
-  "measured": "one-transaction revoke restored position_authority == owner 4BTw7HNSSF3Up7UtxSVzvGvYFfJsL9nz4qfcCY4C3ndn",
+  "signature": "46rSF1GsziZPy1dTwV6BhFBQfjYYkwKbf7MgkhT6dXWTUMTrC4PUKDv6T7F8iN2rJ3vVPfGFrcVXx4bswvcFQeAj",
+  "slot": 50338,
+  "measured": "one-transaction revoke restored position_authority == owner 4aKPvHe39kEKbpxmwDYZe3WaPzrTWXVSL2DMdeWCfk4z",
   "artifact_note": "guardian artifact: SBPFv3 build; v3-verify (2026-12-06) proved the exact suite ELF loads and executes on LiteSVM 1.6.3, and the 64-test suite re-ran 64/64 on that same v3 build — suite and fork run the same artifact"
 }

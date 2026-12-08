@@ -1,6 +1,6 @@
 {
   "gate": "G-7",
   "pass": false,
-  "measured": "FAILED: src.toArrayLike is not a function",
+  "measured": "FAILED: expected one OrderSettled on the resumed leg, got 0",
   "artifact_note": "guardian artifact: SBPFv3 build; v3-verify (2026-12-06) proved the exact suite ELF loads and executes on LiteSVM 1.6.3, and the 64-test suite re-ran 64/64 on that same v3 build — suite and fork run the same artifact"
 }

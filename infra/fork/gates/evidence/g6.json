@@ -1,6 +1,8 @@
 {
   "gate": "G-6",
-  "pass": false,
-  "measured": "FAILED: src.toArrayLike is not a function",
+  "pass": true,
+  "signature": "5CzEe2zykTMsghigccXUkSCjcLvfnnmtnj5wHge2B7X8WryWGsN7fUGtVhS7p54QzMrLRAB1veDpqHaiLFNmwhvJ",
+  "slot": 48275,
+  "measured": "stranger order refused (UnauthorizedAgent, successful refusal tx 3jd4Vh3SGVyAVoMzd6pauTdWNFGhj7v7ZXADwEiP4L8ugfonLEo1yRLR7NzL21cSZKg8LqBCKt1ZPSo9kLovWrFT); allowlisted agent order landed (OrderSettled); oracle binding perp_asset_map[SOL].oracle_data[0] == A9w4gxBKh5zGBC48eU1QB7amcmC8V9P3GURxW1PZNfAB",
   "artifact_note": "guardian artifact: SBPFv3 build; v3-verify (2026-12-06) proved the exact suite ELF loads and executes on LiteSVM 1.6.3, and the 64-test suite re-ran 64/64 on that same v3 build — suite and fork run the same artifact"
 }
