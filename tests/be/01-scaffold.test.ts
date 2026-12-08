@@ -30,7 +30,7 @@ test("env() returns parsed values when all required names present", () => {
   assert.equal(parsed.DATABASE_URL, "postgres://u:p@localhost/db");
 });
 
-test("health route returns the SPEC-BE §8 shape (values stubbed unknown)", async () => {
+test("health route returns the SPEC-BE §8 shape (honest values, no probes wired)", async () => {
   const res = await GET();
   assert.equal(res.status, 200);
   const body = await res.json();
@@ -41,10 +41,13 @@ test("health route returns the SPEC-BE §8 shape (values stubbed unknown)", asyn
     "freshness",
     "ledgerLag",
   ]);
-  assert.equal(body.ledgerLag, "unknown");
-  assert.equal(body.daemonHeartbeat, "unknown");
-  assert.equal(body.cursorLag, "unknown");
-  assert.equal(body.freshness, "stale"); // §4 enum has no "unknown"; unwired probes → stale
+  // Task 12 (honesty family): with NO backends configured the route still
+  // answers 200 and NAMES the absence — never a fabricated green heartbeat,
+  // never the old stub "unknown".
+  assert.equal(body.ledgerLag, "unknown:db-unreachable");
+  assert.equal(body.daemonHeartbeat, "absent:no-redis");
+  assert.equal(body.cursorLag, "unknown:no-chain");
+  assert.equal(body.freshness, "stale"); // no live heartbeat → stale
 });
 
 test("shared health schema validates the §8 shape", () => {

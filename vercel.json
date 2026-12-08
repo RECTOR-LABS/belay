@@ -1,6 +1,11 @@
 {
   "regions": ["iad1"],
-  "crons": [],
+  "crons": [
+    {
+      "path": "/api/reconcile",
+      "schedule": "* * * * *"
+    }
+  ],
   "functions": {
     "app/api/**/route.ts": {
       "maxDuration": 800

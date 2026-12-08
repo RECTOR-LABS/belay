@@ -12,28 +12,56 @@
 // malformed input). The finding is DURABLE in Neon (§9: the only durable
 // store) — `venue_findings`, singleton per network; re-ingested gate
 // evidence updates the record (latest measurement wins).
+import { readFile } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { getDb, type Db } from "../db/repos/ledger.ts";
 import { venueFindings } from "../db/schema.ts";
 import { Schemas, VenueFinding } from "../shared/schemas/api.ts";
 
 const DEFAULT_NETWORK = "mainnet-fork";
+// The timed gate session's recorded evidence (§13 G-7): read AT REQUEST
+// TIME, never a hand-copied summary — the file is the truth, pass:false and
+// the measured failure served verbatim (honesty family).
+const G7_EVIDENCE_URL = new URL("../infra/fork/gates/evidence/g7.json", import.meta.url);
+
+/** The recorded gate evidence for `network`, or null when unreadable (logged). */
+async function recordedGateFinding(): Promise<unknown | null> {
+  try {
+    return JSON.parse(await readFile(G7_EVIDENCE_URL, "utf8")) as unknown;
+  } catch (err) {
+    console.error("venue-finding: gate evidence g7.json unreadable", err);
+    return null;
+  }
+}
 
 export interface VenueFindingDeps {
   db: Db;
   now(): Date;
   /** Shared secret for the server-only POST; undefined = unconfigured (fail closed). */
   ingestToken?: string;
+  /** Row network; fork-day1 serves the recorded gate evidence instead of Neon. */
+  network?: string;
 }
 
 export function createVenueFindingApi(deps: VenueFindingDeps) {
+  const network = deps.network ?? DEFAULT_NETWORK;
   return {
     /** GET → 200 the recorded finding | null (§8 row 13). */
     async get(): Promise<Response> {
+      // fork-day1 (labelled fork demo): the §13 G-7 record IS the gate
+      // evidence file — served verbatim, never mapped into a prettier shape.
+      if (network === "fork-day1") {
+        const finding = await recordedGateFinding();
+        return Response.json(finding, {
+          headers: {
+            "x-as-of": JSON.stringify({ at: deps.now().toISOString(), network }),
+          },
+        });
+      }
       const rows = await deps.db
         .select()
         .from(venueFindings)
-        .where(eq(venueFindings.network, DEFAULT_NETWORK))
+        .where(eq(venueFindings.network, network))
         .limit(1);
       const row = rows[0] ?? null;
       const finding = row
@@ -53,7 +81,7 @@ export function createVenueFindingApi(deps: VenueFindingDeps) {
           "x-as-of": JSON.stringify({
             ...(row ? { slot: row.slot } : {}),
             at: deps.now().toISOString(),
-            network: DEFAULT_NETWORK,
+            network,
           }),
         },
       });
@@ -87,7 +115,7 @@ export function createVenueFindingApi(deps: VenueFindingDeps) {
       }
       const f = parsed.data;
       const values = {
-        network: DEFAULT_NETWORK,
+        network,
         oracleAgeSlots: f.oracleAgeSlots,
         venueAcceptedRiskIncrease: f.venueAcceptedRiskIncrease,
         venueAcceptedReduceOnly: f.venueAcceptedReduceOnly,
@@ -106,18 +134,19 @@ export function createVenueFindingApi(deps: VenueFindingDeps) {
         stored: true,
         finding: f,
         asOf: { at: deps.now().toISOString() },
-        network: DEFAULT_NETWORK,
+        network,
       });
       return Response.json(ack);
     },
   };
 }
 
-/** Production binding: Neon via getDb(); token from the environment (name only). */
-export function prodDeps(): VenueFindingDeps {
+/** Production binding: Neon via getDb(); token + network from the environment (names only). */
+export function prodDeps(source: Record<string, string | undefined> = process.env): VenueFindingDeps {
   return {
     db: getDb(),
     now: () => new Date(),
-    ingestToken: process.env.VENUE_FINDING_INGEST_TOKEN,
+    ingestToken: source.VENUE_FINDING_INGEST_TOKEN,
+    network: source.BELAY_NETWORK ?? DEFAULT_NETWORK,
   };
 }

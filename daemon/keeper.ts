@@ -11,7 +11,11 @@
 //     KEEPER-side (A9/§C — the program retries nothing);
 //   • reconcile cron (§3 stage 4): the signature sweep re-drives EVERY swept
 //     event through the ingest pipeline — not only known signatures — and
-//     the pipeline's ledger dedupe decides written vs idempotent completion.
+//     the pipeline's ledger dedupe decides written vs idempotent completion;
+//     the same pass diffs each policy's ingest cursor against chain height
+//     (§9 row 4) and fires onCursorLag past the bound.
+//   • heartbeat (§8 health truth): writes the Redis pulse key /api/health
+//     reads — a dead daemon's pulse ages out and health reports stale.
 //
 // Everything schedules through the injected Clock and gates on the injected
 // LeaderHandle, so tests drive the whole daemon from a SimClock. Crash
@@ -29,6 +33,9 @@ import type {
 } from "../services/venue/types.ts";
 import type { IngestResult } from "../services/ingest/pipeline.ts";
 import type { SnapshotsRepo } from "../db/repos/snapshots.ts";
+import type { CursorRepo } from "../db/repos/ledger.ts";
+import { cursorDiffForPolicy, type CursorLag } from "../services/reconcile.ts";
+import { heartbeatKey, HEARTBEAT_TICK_MS, HEARTBEAT_TTL_S } from "../services/health.ts";
 import { decodeGuardianEventLine, guardianEventPayload } from "../services/venue/guardian-events.ts";
 import type { Clock } from "./clock.ts";
 import type { ControlClient } from "./leader.ts";
@@ -111,6 +118,12 @@ export interface SweepEntry {
 export interface SignatureSweep {
   /** getSignaturesForAddress sweep for one policy (§3 stage 4). */
   signatures(policy: SubscriptionPolicy): Promise<SweepEntry[]>;
+  /**
+   * Current chain height (getSlot) — powers the §9-row-4 cursor-vs-chain
+   * diff in the reconcile pass; absent = no chain height available (the
+   * diff is skipped, never guessed).
+   */
+  chainHeight?(): Promise<number>;
 }
 
 export interface KeeperDeps {
@@ -128,6 +141,16 @@ export interface KeeperDeps {
       opts?: { fromReconcile?: boolean },
     ): Promise<IngestResult>;
   };
+  /**
+   * Cursor reads for the §9-row-4 reconcile diff; absent = the diff is
+   * skipped (daemon wiring passes createCursors(db)).
+   */
+  cursors?: CursorRepo;
+  /**
+   * Fired when a policy's ingest cursor lags chain height beyond
+   * CURSOR_LAG_BOUND_SLOTS in the reconcile pass (§10 cursor-lag alert).
+   */
+  onCursorLag?: (policyPda: string, lag: CursorLag) => void;
   control: ControlClient;
   leader: { isLeader(): boolean };
   clock: Clock;
@@ -367,6 +390,10 @@ export function startKeeper(deps: KeeperDeps): KeeperHandle {
 
   // --- reconcile cron (§3 stage 4) ------------------------------------------
   async function reconcileBody(): Promise<void> {
+    // §9 row 4, cursor half: one chain-height read per pass, diffed against
+    // every policy's ingest cursor (services/reconcile.ts). A height read
+    // failure throws → onError → the next pass retries (at-least-once).
+    const height = deps.sweep.chainHeight ? await deps.sweep.chainHeight() : null;
     for (const policy of await deps.policies()) {
       let entries;
       try {
@@ -393,8 +420,31 @@ export function startKeeper(deps: KeeperDeps): KeeperHandle {
           { fromReconcile: true }, // chain-truth sweep: the slot guard must not drop gaps (§3 stage 4)
         );
       }
+      // §9 row 4, cursor half: flag the missed cursor in the SAME pass that
+      // re-drives its events (a stuck cursor with a live chain is the §10
+      // cursor-lag alert signature).
+      if (height !== null && deps.cursors) {
+        const lag = await cursorDiffForPolicy({
+          policyPda: policy.policyPda,
+          cursors: deps.cursors,
+          chainSlot: height,
+        });
+        if (lag?.beyondBound) deps.onCursorLag?.(lag.policyPda, lag);
+      }
     }
   }
+
+  // --- daemon heartbeat (§8 health truth) ------------------------------------
+  // The Redis pulse /api/health reads: written every HEARTBEAT_TICK_MS with
+  // a HEARTBEAT_TTL_S expiry — a dead daemon's pulse ages out, so health
+  // reports stale instead of a fabricated green heartbeat.
+  loop("heartbeat", HEARTBEAT_TICK_MS, HEARTBEAT_TICK_MS, async () => {
+    await deps.control.set(
+      heartbeatKey(deps.network),
+      new Date(deps.clock.now()).toISOString(),
+      { ttlSeconds: HEARTBEAT_TTL_S },
+    );
+  });
 
   loop("snapshot", 0, SNAPSHOT_TICK_MS, snapshotBody);
   loop("trip_close", TRIP_TICK_MS, TRIP_TICK_MS, tripBody);
@@ -473,6 +523,10 @@ export function rpcSignatureSweep(rpcEndpoint = process.env.SOLANA_RPC_ENDPOINT)
         }
       }
       return out;
+    },
+    async chainHeight() {
+      // §9 row 4 cursor diff: current chain height (getSlot, confirmed).
+      return rpcCall<number>(rpcEndpoint, "getSlot", [{ commitment: "confirmed" }]);
     },
   };
 }

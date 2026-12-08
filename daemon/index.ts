@@ -167,6 +167,15 @@ export function createDaemon(cfg: DaemonConfig, transports: DaemonTransports, op
     positions: transports.positions,
     sweep: transports.sweep ?? rpcSignatureSweep(cfg.rpcEndpoint),
     ingest,
+    cursors: createCursors(db),
+    onCursorLag: (policyPda, lag) => {
+      // §10 alert (cursor lag): the daemon's error channel is the ops sink —
+      // the measured lag is reported, never silently dropped.
+      console.error(
+        `belay-daemon[${cfg.network}]: cursor lag ${lag.lagSlots} slots beyond bound ` +
+          `(policy ${policyPda}, cursor ${lag.cursorSlot}, chain ${lag.chainSlot})`,
+      );
+    },
     control,
     leader,
     clock,
