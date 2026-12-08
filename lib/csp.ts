@@ -1,3 +1,5 @@
+import { BLOB_ORIGIN } from "./media.ts";
+
 // lib/csp.ts — the §13 production Content Security Policy builder (SPEC-FE
 // §13, normative). proxy.ts (this repo's Next 16 nonce plumbing — the
 // middleware file convention is deprecated and renamed to proxy) builds one
@@ -23,6 +25,11 @@
 //                                   styles; no style CDN is used.
 //   img-src 'self' data: blob:    — first-party images plus the data/blob
 //                                   URIs chart and icon paths use.
+//   media-src 'self' [BLOB]       — the two demo recordings stream from the
+//                                   public Vercel Blob store (lib/media.ts,
+//                                   static content, stable pathnames). <track>
+//                                   caption files are same-origin. No other
+//                                   media origin; no frame-src (no iframes).
 //   font-src 'self'               — next/font self-hosts both faces.
 //   connect-src 'self' [+ RPC]    — the client talks only to our API and,
 //                                   for the wallet's transaction submission
@@ -74,6 +81,7 @@ export function buildCspHeader({ nonce, rpcOrigin, isDev }: CspInput): string {
     `script-src 'self' 'unsafe-inline' 'strict-dynamic' 'nonce-${nonce}'${isDev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
+    `media-src 'self' ${BLOB_ORIGIN}`,
     "font-src 'self'",
     `connect-src 'self'${rpcOrigin === null ? "" : ` ${rpcOrigin}`}`,
     "frame-ancestors 'none'",
