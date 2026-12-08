@@ -178,6 +178,11 @@ export interface IngestDeps {
 
 const DEFAULT_NETWORK = "mainnet-fork";
 
+/** The ingest cursor stream/entity pair for one policy (§4 dedupe/cursor key). */
+export function ingestCursorKey(policyPda: string): { stream: string; entity: string } {
+  return { stream: `ingest:${policyPda}`, entity: "events" };
+}
+
 export function createIngest(deps: IngestDeps) {
   const cursors: CursorRepo = deps.cursors ?? createCursors(deps.db);
   const listeners = new Set<(e: IngestedEvent) => void>();
@@ -190,10 +195,6 @@ export function createIngest(deps: IngestDeps) {
 
   function emit(e: IngestedEvent) {
     for (const cb of listeners) cb(e);
-  }
-
-  function cursorKey(policyPda: string) {
-    return { stream: `ingest:${policyPda}`, entity: "events" };
   }
 
   /**
@@ -250,7 +251,7 @@ export function createIngest(deps: IngestDeps) {
     // the §7.3 slot guard applies to NEW rows only, never to a redelivery
     // of an already-committed event (else the un-acked refusal write is
     // orphaned forever, A-3).
-    const cur = cursorKey(policyPda);
+    const cur = ingestCursorKey(policyPda);
     const network = update.network ?? DEFAULT_NETWORK;
     const known = await deps.ledger.byId(eventId, network);
     if (known !== null) {

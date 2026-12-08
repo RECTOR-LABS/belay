@@ -31,23 +31,35 @@ test("env() returns parsed values when all required names present", () => {
 });
 
 test("health route returns the SPEC-BE §8 shape (honest values, no probes wired)", async () => {
-  const res = await GET();
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  // §8: GET /api/health → 200 {ledgerLag, daemonHeartbeat, cursorLag, freshness}
-  assert.deepEqual(Object.keys(body).sort(), [
-    "cursorLag",
-    "daemonHeartbeat",
-    "freshness",
-    "ledgerLag",
-  ]);
-  // Task 12 (honesty family): with NO backends configured the route still
-  // answers 200 and NAMES the absence — never a fabricated green heartbeat,
-  // never the old stub "unknown".
-  assert.equal(body.ledgerLag, "unknown:db-unreachable");
-  assert.equal(body.daemonHeartbeat, "absent:no-redis");
-  assert.equal(body.cursorLag, "unknown:no-chain");
-  assert.equal(body.freshness, "stale"); // no live heartbeat → stale
+  // Scrub the backends explicitly (same pattern as the env() tests): the
+  // honest-values contract below assumes nothing is wired.
+  const scrubbed = ["DATABASE_URL", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "SOLANA_RPC_ENDPOINT"];
+  const saved = Object.fromEntries(scrubbed.map((k) => [k, process.env[k]]));
+  for (const k of scrubbed) delete process.env[k];
+  try {
+    const res = await GET();
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    // §8: GET /api/health → 200 {ledgerLag, daemonHeartbeat, cursorLag, freshness}
+    assert.deepEqual(Object.keys(body).sort(), [
+      "cursorLag",
+      "daemonHeartbeat",
+      "freshness",
+      "ledgerLag",
+    ]);
+    // Task 12 (honesty family): with NO backends configured the route still
+    // answers 200 and NAMES the absence — never a fabricated green heartbeat,
+    // never the old stub "unknown".
+    assert.equal(body.ledgerLag, "unknown:db-unreachable");
+    assert.equal(body.daemonHeartbeat, "absent:no-redis");
+    assert.equal(body.cursorLag, "unknown:no-chain");
+    assert.equal(body.freshness, "stale"); // no live heartbeat → stale
+  } finally {
+    for (const k of scrubbed) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
 });
 
 test("shared health schema validates the §8 shape", () => {

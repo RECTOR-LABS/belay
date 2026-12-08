@@ -99,12 +99,16 @@ export function createHealthApi(deps: HealthDeps) {
     const height = deps.chainSlot ? await deps.chainSlot() : null;
     if (height === null) return { value: "unknown:no-chain", lagSlots: null };
     try {
+      // min over the policies that HAVE a cursor: the STUCK policy is the
+      // truth — max would mask one frozen cursor behind fresh ones (honesty
+      // family: cursorLag must never read greener than reality). Policies
+      // without a cursor row are live-from-now and deliberately excluded.
       const rows = await deps
         .db()
-        .select({ latest: sql<number | null>`max(${cursorsTable.lastSlot})` })
+        .select({ earliest: sql<number | null>`min(${cursorsTable.lastSlot})` })
         .from(cursorsTable)
         .where(eq(cursorsTable.network, deps.network));
-      const latest = rows[0]?.latest ?? null;
+      const latest = rows[0]?.earliest ?? null;
       if (latest === null) return { value: "unknown:no-cursor", lagSlots: null };
       const lagSlots = Math.max(0, height - latest);
       return { value: `${lagSlots} slots`, lagSlots };

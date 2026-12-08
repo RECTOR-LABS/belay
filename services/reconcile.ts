@@ -13,6 +13,7 @@ import { eq } from "drizzle-orm";
 
 import { cursors as cursorsTable, policies as policiesTable } from "../db/schema.ts";
 import { createCursors, getDb, type CursorRepo, type Db } from "../db/repos/ledger.ts";
+import { ingestCursorKey } from "./ingest/pipeline.ts";
 
 /** A cursor more than this many slots behind chain height is MISSED (§9 row 4). */
 export const CURSOR_LAG_BOUND_SLOTS = 50;
@@ -23,11 +24,6 @@ export interface CursorLag {
   chainSlot: number;
   lagSlots: number;
   beyondBound: boolean;
-}
-
-/** The ingest cursor stream/entity pair for one policy (services/ingest/pipeline.ts). */
-export function ingestCursorKey(policyPda: string): { stream: string; entity: string } {
-  return { stream: `ingest:${policyPda}`, entity: "events" };
 }
 
 /**

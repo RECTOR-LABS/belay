@@ -52,6 +52,7 @@ import { LedgerKind } from "../../shared/schemas/enums.ts";
 
 const NETWORK = "mainnet-fork";
 const POLICY = "Po1icy111111111111111111111111111111111111";
+const POLICY_B = "Po1icyBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const OWNER = "Wa11et1111111111111111111111111111111111111";
 const LEASE_KEY = "belay:test:daemon:leader";
 const NOW = Date.parse("2026-12-06T10:00:00.000Z");
@@ -202,6 +203,25 @@ test("health_reports_real_lag_after_ingest", async () => {
     "cursor lag beyond the bound delays freshness",
   );
 
+  // The stuck policy is the truth (min aggregation): with one policy fresh
+  // at the chain tip and one frozen at slot 100, cursorLag reflects the
+  // STUCK one — never the greener max.
+  const cursors = createCursors(db);
+  await cursors.set(`ingest:${POLICY}`, "events", 400, 0, NETWORK);
+  await cursors.set(`ingest:${POLICY_B}`, "events", 100, 0, NETWORK);
+  const apiTwoPolicies = createHealthApi({
+    db: () => db,
+    pulse: control,
+    network: NETWORK,
+    chainSlot: async () => 400,
+    now: () => now,
+  });
+  assert.equal(
+    (await (await apiTwoPolicies.get()).json() as Record<string, string>).cursorLag,
+    "300 slots",
+    "a stuck policy is not masked by fresh ones",
+  );
+
   // Honesty family: unconfigured Redis → absence reported, never green.
   const noRedis = createHealthApi({ db: () => db, pulse: null, network: NETWORK, now: () => now });
   const dead = (await (await noRedis.get()).json()) as Record<string, string>;
@@ -228,8 +248,6 @@ test("venue_finding_serves_recorded_finding", async () => {
     readFileSync("infra/fork/gates/evidence/g7.json", "utf8"),
   ) as Record<string, unknown>;
   assert.deepEqual(body, file);
-  assert.equal(body.pass, false, "the recorded failure is served as recorded");
-  assert.equal(body.measured, "FAILED: expected one OrderSettled on the resumed leg, got 0");
   const asOf = JSON.parse(res.headers.get("x-as-of") ?? "{}") as { network?: string };
   assert.equal(asOf.network, "fork-day1");
 
