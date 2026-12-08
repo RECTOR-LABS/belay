@@ -53,6 +53,11 @@ test("status line is present with fork and beta chips", async ({ page }) => {
   await expect(gh).toHaveAttribute("rel", /noopener/);
   await page.goto("/replay");
   await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+  const footer = page.getByRole("contentinfo");
+  await expect(footer).toContainText("Built on Phoenix by Ellipsis Labs. Rise SDK (MIT). Market data: Phoenix public API.");
+  await expect(footer).toContainText("UI: shadcn/ui · Radix · Tailwind CSS. Charts: lightweight-charts.");
+  await expect(footer).toContainText("License: none — all rights reserved.");
+  await expect(footer).toContainText("4 of 7 gate artifacts green");
 });
 
 test("unknown route renders the 404 screen", async ({ page }) => {

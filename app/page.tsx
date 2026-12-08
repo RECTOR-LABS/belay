@@ -12,9 +12,6 @@ const FORK_PROVENANCE = "Proven on a mainnet fork. Mainnet deploy pending.";
 const BETA_STATEMENT =
   "belay is a beta program. It has not been audited. Use funds you can afford to lose.";
 const GEOBLOCK_NOTICE = "Phoenix blocks the US, Canada and the UK.";
-const VENUE_ATTRIBUTION =
-  "Built on Phoenix by Ellipsis Labs. Rise SDK (MIT). Market data: Phoenix public API.";
-const LIBRARY_ATTRIBUTION = "UI: shadcn/ui · Radix · Tailwind CSS. Charts: lightweight-charts.";
 
 export const metadata = { title: "belay" };
 
@@ -41,8 +38,6 @@ export default function Page() {
       <footer className="flex flex-col gap-1 text-micro text-text-muted">
         <p>{BETA_STATEMENT}</p>
         <p>{GEOBLOCK_NOTICE}</p>
-        <p>{VENUE_ATTRIBUTION}</p>
-        <p>{LIBRARY_ATTRIBUTION}</p>
       </footer>
     </section>
   );
