@@ -22,3 +22,7 @@ tsconfig.tsbuildinfo
 /test-results/
 .vercel
 .env*
+
+# internal execution records — never public (SANITIZATION-MAP §b)
+docs/drafts/
+docs/superpowers/

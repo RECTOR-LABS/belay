@@ -174,7 +174,6 @@ The fork lab and gate runners live under `infra/fork/` on the build branch (vali
 | Path | Contents |
 |---|---|
 | `docs/` | The seven documents of record (this README excluded until approved) |
-| `docs/superpowers/plans/` | Implementation plans 1–3 + execution rulings file — ship/strip is an open RECTOR sanitization call (the rulings file carries internal §R/§B/§D process) |
 | `program/` | Anchor enforcement program, `TEST-COUNTS.md` lockstep |
 | `services/`, `db/`, `daemon/` | Backend plane: adapters, ingest, read model, tx APIs, SSE, alerts, keeper |
 | `app/`, `components/`, `lib/`, `hooks/` | Next.js instrument UI |
