@@ -284,6 +284,13 @@ test("demo_1_no_wallet_landing_renders_the_instrument", async ({ page }) => {
   await expect(cta).toHaveCount(1);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("main").getByRole("button")).toHaveCount(0);
+  for (const id of ["instrument", "how-it-works", "ladder", "evidence", "provenance", "run-it", "limitations", "faq"]) {
+    await expect(page.locator(`main section#${id}`)).toHaveCount(1);
+  }
+  await expect(page.locator("#ladder tbody tr")).toHaveCount(8);
+  await expect(page.locator("#faq h3")).toHaveCount(4);
+  await expect(page.getByText("documented fork-state wall (WALL-6)").first()).toBeVisible();
+  await expect(page.getByText("4 of 7 gate artifacts green").first()).toBeVisible();
 });
 
 // --- §12.2: Before-you-arm CTA copy, before any signature ------------------------

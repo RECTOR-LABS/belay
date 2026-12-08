@@ -70,7 +70,9 @@ export function SiteFooter() {
               Beta · unaudited
             </span>
           </div>
-          <p className="tabular-nums text-text-secondary">
+          {/* Static README counts, not freshness-bearing readings — plain text
+              keeps the A-5 as-of-adjacency gate honest (no fake as-of). */}
+          <p className="text-text-secondary">
             66 program · 177 backend · 146 frontend tests passing · 4 of 7 gate artifacts green
           </p>
           <p className="text-text-secondary">License: none — all rights reserved.</p>

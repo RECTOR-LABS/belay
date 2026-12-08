@@ -4,7 +4,7 @@ import { test, expect } from "@playwright/test";
 import { globSync } from "node:fs";
 
 const routes: Array<[string, string]> = [
-  ["/", "The live instrument"],
+  ["/", "One transaction delegates. Every order after that walks the rope."],
   ["/connect", "Connect or paste"],
   ["/account/new", "Create trader account"],
   ["/setup/rope", "Setup — rope"],
