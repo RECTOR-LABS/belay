@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { buildCspHeader, rpcOriginFromEndpoint } from "./lib/csp.ts";
+import { parkedApiResponse } from "./lib/api-gate.ts";
 
 // proxy.ts — the §13 production CSP with per-request nonce plumbing.
 //
@@ -20,6 +21,24 @@ import { buildCspHeader, rpcOriginFromEndpoint } from "./lib/csp.ts";
 // SOLANA_RPC_ENDPOINT (lib/csp.ts holds the per-directive §13 rationale);
 // no venue origin is ever derivable — the builder takes only that one origin.
 export function proxy(request: NextRequest) {
+  // API gate (parked 2026-12-25): lib/api-gate.ts returns the 410 parked
+  // response before any handler, provider, DB, or KV call. Unset
+  // API_PARKED = parked; API_PARKED=0 disables the gate.
+  const gated = parkedApiResponse(
+    request.nextUrl.pathname,
+    process.env.API_PARKED,
+    process.env.SOLANA_RPC_ENDPOINT,
+    process.env.NODE_ENV,
+  );
+  if (gated !== null) {
+    const res = NextResponse.json(
+      { status: "parked", reason: "project parked — hackathon wind-down 2026-12-25" },
+      { status: 410 },
+    );
+    res.headers.set("Content-Security-Policy", gated.headers.get("Content-Security-Policy") ?? "");
+    return res;
+  }
+
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const csp = buildCspHeader({
     nonce,
@@ -38,8 +57,13 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     {
+      // API routes only — the parked gate above. Runs before every
+      // route handler, including orders/submit and orders/build.
+      source: "/api/:path*",
+    },
+    {
       // Pages and client navigations only — the docs' recommended matcher:
-      // api/*, static assets and image optimization carry no CSP header
+      // static assets and image optimization carry no CSP header
       // (the page's connect-src/img-src governs those loads), and nonce
       // plumbing is skipped for next/link prefetches.
       source: "/((?!api|_next/static|_next/image|favicon.ico).*)",

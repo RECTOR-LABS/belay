@@ -11,3 +11,7 @@ Stopped:
 Restore:
 - `cp vercel.json.parked-backup vercel.json`
 - `vercel --prod` (or push to `main`).
+
+## API gate — 2026-12-25
+
+All `/api/*` routes return `410 {"status":"parked","reason":"project parked — hackathon wind-down 2026-12-25"}` from `proxy.ts` before any handler, provider, DB, or KV call. Pages stay live; the CSP header is still set on gated responses. Set `API_PARKED=0` to disable the gate. Degradation: the UI funnels through `lib/api.ts`, where 4xx responses surface as rejected (no retry), so the parked API degrades safely. Tests: `tests/be/11-proxy-gate.test.ts`.
